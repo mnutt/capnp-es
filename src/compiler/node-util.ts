@@ -1,3 +1,4 @@
+import type { TypeView, FieldView, StructView } from "./schema-view";
 // Based on https://github.com/jdiaz5513/capnp-ts (MIT - Julián Díaz)
 
 import * as schema from "../capnp/schema";
@@ -10,6 +11,7 @@ import {
 import { ConcreteListType } from "./constants";
 import * as E from "./errors";
 import * as util from "./util";
+import { specializeStruct } from "./generics";
 
 export function compareCodeOrder(
   a: { readonly codeOrder: number },
@@ -20,7 +22,7 @@ export function compareCodeOrder(
 
 export function getConcreteListType(
   ctx: CodeGeneratorFileContext,
-  type: schema.Type,
+  type: TypeView,
 ): string {
   if (!type._isList) {
     return getJsType(ctx, type, false);
@@ -47,7 +49,9 @@ export function getConcreteListType(
   return ConcreteListType[elementTypeWhich];
 }
 
-export function getDisplayNamePrefix(node: schema.Node): string {
+export function getDisplayNamePrefix(
+  node: Pick<schema.Node, "displayName" | "displayNamePrefixLength">,
+): string {
   return node.displayName.slice(node.displayNamePrefixLength);
 }
 
@@ -59,7 +63,18 @@ export function getDisplayNamePrefix(node: schema.Node): string {
  * @param node.displayName - Full display name including namespace (e.g. "foo:bar.baz.qux")
  * @returns Formatted class name with capitalized parts joined by underscores
  */
-export function getFullClassName(node: schema.Node): string {
+export function getFullClassName(
+  node: Pick<schema.Node, "displayName"> & Partial<Pick<schema.Node, "id">>,
+  ctx?: CodeGeneratorFileContext,
+): string {
+  if (
+    ctx &&
+    node.id !== undefined &&
+    node.displayName === ctx.nodeById.get(node.id)?.displayName
+  ) {
+    const alias = ctx.referenceNames.get(node.id);
+    if (alias) return alias;
+  }
   return node.displayName
     .split(":")[1]
     .split(".")
@@ -69,10 +84,13 @@ export function getFullClassName(node: schema.Node): string {
 
 export function getJsType(
   ctx: CodeGeneratorFileContext,
-  type: schema.Type,
+  type: TypeView,
   constructor: boolean,
 ): string {
   const whichType = type.which();
+  if (type._isStruct) ctx.referencedTypes.add(type.struct.typeId);
+  if (type._isInterface) ctx.referencedTypes.add(type.interface.typeId);
+  if (type._isEnum) ctx.referencedTypes.add(type.enum.typeId);
 
   switch (whichType) {
     case schema.Type.ANY_POINTER: {
@@ -88,7 +106,7 @@ export function getJsType(
     }
 
     case schema.Type.ENUM: {
-      return getFullClassName(lookupNode(ctx, type.enum.typeId));
+      return getFullClassName(lookupNode(ctx, type.enum.typeId), ctx);
     }
 
     case schema.Type.FLOAT32:
@@ -108,7 +126,7 @@ export function getJsType(
     }
 
     case schema.Type.INTERFACE: {
-      return getFullClassName(lookupNode(ctx, type.interface.typeId));
+      return getFullClassName(lookupNode(ctx, type.interface.typeId), ctx);
     }
 
     case schema.Type.LIST: {
@@ -116,7 +134,10 @@ export function getJsType(
     }
 
     case schema.Type.STRUCT: {
-      const c = getFullClassName(lookupNode(ctx, type.struct.typeId));
+      const c = getFullClassName(
+        specializeStruct(ctx, type.struct.typeId, type.struct.brand),
+        ctx,
+      );
 
       return constructor ? `$.StructCtor<${c}>` : c;
     }
@@ -142,7 +163,7 @@ export function getJsType(
  * @param node - The struct schema node to check for unnamed union fields
  * @returns Array of fields that belong to the unnamed union
  */
-export function getUnnamedUnionFields(node: schema.Node): schema.Field[] {
+export function getUnnamedUnionFields(node: StructView): FieldView[] {
   return node.struct.fields.filter(
     (field) => field.discriminantValue !== schema.Field.NO_DISCRIMINANT,
   );
@@ -243,7 +264,7 @@ export function lookupNodeSourceInfo(
  * @param field The field to check.
  * @returns Returns `true` if the field requires a concrete list class initializer.
  */
-export function needsConcreteListClass(field: schema.Field): boolean {
+export function needsConcreteListClass(field: FieldView): boolean {
   if (!field._isSlot) {
     return false;
   }

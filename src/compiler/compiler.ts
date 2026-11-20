@@ -1,6 +1,7 @@
 // Based on https://github.com/jdiaz5513/capnp-ts (MIT - Julián Díaz)
 
 import ts from "typescript";
+import { discoverSpecializations, generateSpecializations } from "./generics";
 import { dirname, join, normalize, relative } from "node:path/posix";
 import * as s from "../capnp/schema.ts";
 import { Message } from "../serialization/message.ts";
@@ -16,6 +17,7 @@ import { generateConcreteListInitializer } from "./generators/list.ts";
 import { generateNode } from "./generators/index.ts";
 import {
   generateNestedImports,
+  generateSpecializationImports,
   generateCapnpImport,
 } from "./generators/imports.ts";
 
@@ -94,9 +96,11 @@ export async function compileAll(
  * @returns Generated TypeScript source code as a string, including source header comment
  */
 export function compileFile(ctx: CodeGeneratorFileContext) {
+  discoverSpecializations(ctx);
   generateCapnpImport(ctx);
   generateNestedImports(ctx);
   generateFileId(ctx);
+  generateSpecializations(ctx);
 
   const nestedNodes = lookupNode(ctx, ctx.file).nestedNodes.map((n) =>
     lookupNode(ctx, n),
@@ -109,6 +113,8 @@ export function compileFile(ctx: CodeGeneratorFileContext) {
   for (const [fullClassName, field] of ctx.concreteLists) {
     generateConcreteListInitializer(ctx, fullClassName, field);
   }
+
+  generateSpecializationImports(ctx);
 
   const sourceFile = ts.createSourceFile(
     ctx.tsPath,

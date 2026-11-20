@@ -1,4 +1,6 @@
+import type { FieldView, StructView } from "../schema-view";
 import * as schema from "../../capnp/schema";
+import { specializeStruct } from "../generics";
 import { generateNode } from ".";
 import type { CodeGeneratorFileContext } from ".";
 import {
@@ -54,21 +56,35 @@ export function generateMethodStructs(
   node: schema.Node,
 ): void {
   for (const method of node.interface.methods) {
-    const paramNode = lookupNode(ctx, method.paramStructType);
-    const resultNode = lookupNode(ctx, method.resultStructType);
+    const paramNode = specializeStruct(
+      ctx,
+      method.paramStructType,
+      method.paramBrand,
+    );
+    const resultNode = specializeStruct(
+      ctx,
+      method.resultStructType,
+      method.resultBrand,
+    );
     const localParamNode = isLocalNode(ctx, paramNode);
     const localResultNode = isLocalNode(ctx, resultNode);
 
-    if (localParamNode) {
-      generateNode(ctx, paramNode);
+    if (
+      localParamNode &&
+      paramNode === lookupNode(ctx, method.paramStructType)
+    ) {
+      generateNode(ctx, lookupNode(ctx, method.paramStructType));
     }
 
-    if (localResultNode) {
-      generateNode(ctx, resultNode);
+    if (
+      localResultNode &&
+      resultNode === lookupNode(ctx, method.resultStructType)
+    ) {
+      generateNode(ctx, lookupNode(ctx, method.resultStructType));
     }
 
     generateResultPromise(ctx, resultNode, {
-      pipelineFields: localResultNode,
+      pipelineFields: localResultNode || ctx.specializedNodes.has(resultNode),
     });
   }
 }
@@ -88,7 +104,7 @@ export function generateServer(
   ctx: CodeGeneratorFileContext,
   node: schema.Node,
 ): void {
-  const fullClassName = getFullClassName(node);
+  const fullClassName = getFullClassName(node, ctx);
   const serverName = `${fullClassName}$Server`;
   const serverTargetName = `${serverName}$Target`;
   const clientName = `${fullClassName}$Client`;
@@ -97,10 +113,12 @@ export function generateServer(
   const methodSignatures = node.interface.methods
     .map((method) => {
       const paramTypeName = getFullClassName(
-        lookupNode(ctx, method.paramStructType),
+        specializeStruct(ctx, method.paramStructType, method.paramBrand),
+        ctx,
       );
       const resultTypeName = getFullClassName(
-        lookupNode(ctx, method.resultStructType),
+        specializeStruct(ctx, method.resultStructType, method.resultBrand),
+        ctx,
       );
       return `${method.name}(params: ${paramTypeName}, results: ${resultTypeName}): Promise<void>;`;
     })
@@ -109,7 +127,7 @@ export function generateServer(
   const extendsClause =
     superclasses.length === 0
       ? ""
-      : ` extends ${superclasses.map((node) => `${getFullClassName(node)}$Server$Target`).join(", ")}`;
+      : ` extends ${superclasses.map((node) => `${getFullClassName(node, ctx)}$Server$Target`).join(", ")}`;
 
   ctx.codeParts.push(`
   export interface ${serverTargetName}${extendsClause} {
@@ -124,7 +142,7 @@ export function generateServer(
   const codeServerMethods: string[] = [];
 
   for (const superclass of superclasses) {
-    const superClientName = `${getFullClassName(superclass)}$Client`;
+    const superClientName = `${getFullClassName(superclass, ctx)}$Client`;
     codeServerMethods.push(
       `...(${superClientName}.methods as $.Method<any, any>[]).map((method) => ({
         ...(method as any),
@@ -182,7 +200,7 @@ export function generateClient(
   ctx: CodeGeneratorFileContext,
   node: schema.Node,
 ): void {
-  const fullClassName = getFullClassName(node);
+  const fullClassName = getFullClassName(node, ctx);
   const clientName = `${fullClassName}$Client`;
   const superclasses = getInterfaceSuperclasses(ctx, node);
 
@@ -235,7 +253,7 @@ export function generateClient(
       superclasses.length === 0
         ? ""
         : `static readonly methods: $.Method<any, any>[] = [
-      ${superclasses.map((node) => `...${getFullClassName(node)}$Client.methods`).join(",\n")},
+      ${superclasses.map((node) => `...${getFullClassName(node, ctx)}$Client.methods`).join(",\n")},
       ...${clientName}.ownMethods
     ];`
     }
@@ -265,7 +283,7 @@ function generateInheritedClientMethods(
   methodsCode: string[],
   seenNames = new Set<string>(),
 ): void {
-  const superClientName = `${getFullClassName(node)}$Client`;
+  const superClientName = `${getFullClassName(node, ctx)}$Client`;
   for (const method of collectInterfaceMethods(ctx, node)) {
     if (seenNames.has(method.name)) {
       continue;
@@ -313,10 +331,10 @@ function collectInterfaceMethods(
  */
 export function generateResultPromise(
   ctx: CodeGeneratorFileContext,
-  node: schema.Node,
+  node: StructView,
   options: { readonly pipelineFields?: boolean } = {},
 ): void {
-  const nodeId = node.id;
+  const nodeId = getFullClassName(node, ctx);
 
   if (ctx.generatedResultsPromiseIds.has(nodeId)) {
     return;
@@ -324,7 +342,7 @@ export function generateResultPromise(
 
   ctx.generatedResultsPromiseIds.add(nodeId);
 
-  const resultsClassName = getFullClassName(node);
+  const resultsClassName = getFullClassName(node, ctx);
   const fullClassName = `${resultsClassName}$Promise`;
 
   const members: string[] = [];
@@ -342,10 +360,10 @@ export function generateResultPromise(
       ? []
       : struct.fields.toArray().sort(compareCodeOrder);
 
-  const generatePromiseFieldMethod = (field: schema.Field) => {
+  const generatePromiseFieldMethod = (field: FieldView) => {
     let jsType: string;
     let isInterface = false;
-    let slot: schema.Field_Slot;
+    let slot: FieldView["slot"];
 
     if (field._isSlot) {
       slot = field.slot;
@@ -426,10 +444,12 @@ export function generateClientMethod(
   const { name } = method;
 
   const paramTypeName = getFullClassName(
-    lookupNode(ctx, method.paramStructType),
+    specializeStruct(ctx, method.paramStructType, method.paramBrand),
+    ctx,
   );
   const resultTypeName = getFullClassName(
-    lookupNode(ctx, method.resultStructType),
+    specializeStruct(ctx, method.resultStructType, method.resultBrand),
+    ctx,
   );
 
   // Add method type to methodDefTypes

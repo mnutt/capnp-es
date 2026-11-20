@@ -69,17 +69,20 @@ export function generateNestedImports(ctx: CodeGeneratorFileContext): void {
     const imports = getImportNodes(ctx, importNode)
       .flatMap((node) => {
         const fullClassName = getFullClassName(node);
+        const localName = getFullClassName(node, ctx);
+        const specifier = (suffix = "") =>
+          importSpecifier(fullClassName + suffix, localName + suffix);
         if (node._isInterface) {
           // The client is required for imported interfaces. Superclass server
           // target names are used in TypeScript interface clauses and should
           // not be emitted as runtime imports.
-          const imports = [fullClassName, `${fullClassName}$Client`];
+          const imports = [specifier(), specifier("$Client")];
           if (importedSuperclassIds.has(node.id)) {
-            imports.push(`type ${fullClassName}$Server$Target`);
+            imports.push(`type ${specifier("$Server$Target")}`);
           }
           return imports;
         }
-        return fullClassName;
+        return specifier();
       })
       .sort()
       .join(", ");
@@ -156,4 +159,39 @@ export function getImportNodes(
   return nodes.concat(
     nodes.flatMap((node) => getImportNodes(ctx, node, visitedIds)),
   );
+}
+
+/** Specializing an imported template can expose types from its own imports. */
+export function generateSpecializationImports(
+  ctx: CodeGeneratorFileContext,
+): void {
+  if (ctx.specializations.size === 0) return;
+  const available = new Set(ctx.localNodeIds);
+  for (const imp of ctx.imports) {
+    for (const node of getImportNodes(ctx, lookupNode(ctx, imp)))
+      available.add(node.id);
+  }
+  for (const id of ctx.referencedTypes) {
+    if (available.has(id)) continue;
+    const node = lookupNode(ctx, id);
+    let file = node;
+    while (!file._isFile && file.scopeId !== 0n)
+      file = lookupNode(ctx, file.scopeId);
+    if (!file._isFile)
+      throw new Error(`Cannot find defining file for ${node.displayName}`);
+    const name = getFullClassName(node);
+    const localName = getFullClassName(node, ctx);
+    const names = node._isInterface
+      ? `${importSpecifier(name, localName)}, ${importSpecifier(name + "$Client", localName + "$Client")}`
+      : importSpecifier(name, localName);
+    const path = file.displayName.startsWith("capnp/")
+      ? `capnp-es/${file.displayName.replace(/\.capnp$/, "")}`
+      : generatedImportPath(ctx.tsPath, file.displayName);
+    ctx.codeParts.unshift(`import { ${names} } from ${JSON.stringify(path)};`);
+    available.add(id);
+  }
+}
+
+function importSpecifier(exported: string, local: string): string {
+  return exported === local ? exported : `${exported} as ${local}`;
 }

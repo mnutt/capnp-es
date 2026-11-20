@@ -28,7 +28,7 @@ export function generateInterfaceNode(
   node: schema.Node,
 ): void {
   const displayNamePrefix = getDisplayNamePrefix(node);
-  const fullClassName = getFullClassName(node);
+  const fullClassName = getFullClassName(node, ctx);
   const nestedNodes = node.nestedNodes
     .map((n) => lookupNode(ctx, n))
     .filter((n) => !n._isConst && !n._isAnnotation);
@@ -47,7 +47,7 @@ export function generateInterfaceNode(
       const value = createValue(node.const.value);
       return `static readonly ${name} = ${value}`;
     }),
-    ...nestedNodes.map((node) => createNestedNodeProperty(node)),
+    ...nestedNodes.map((node) => createNestedNodeProperty(node, ctx)),
     `static readonly Client = ${fullClassName}$Client;
      static readonly Server = ${fullClassName}$Server;
      static readonly _capnp = {

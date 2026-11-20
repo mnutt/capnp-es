@@ -1,3 +1,5 @@
+import type { FieldView, StructView, TypeView } from "../schema-view";
+import { resolveGroup } from "../generics";
 import * as schema from "../../capnp/schema";
 import {
   getDisplayNamePrefix,
@@ -38,11 +40,12 @@ import { format, pad } from "../../util";
  */
 export function generateStructNode(
   ctx: CodeGeneratorFileContext,
-  node: schema.Node,
+  node: StructView,
 ): void {
   const displayNamePrefix = getDisplayNamePrefix(node);
-  const fullClassName = getFullClassName(node);
+  const fullClassName = getFullClassName(node, ctx);
   const nestedNodes = node.nestedNodes
+    .filter(({ id }) => ctx.nodeById.has(id))
     .map(({ id }) => lookupNode(ctx, id))
     .filter((node) => !node._isConst && !node._isAnnotation);
   const nodeId = node.id;
@@ -85,7 +88,13 @@ export function generateStructNode(
     ...unionFields
       .sort(compareCodeOrder)
       .map((field) => createUnionConstProperty(fullClassName, field)),
-    ...nestedNodes.map((node) => createNestedNodeProperty(node)),
+    ...nestedNodes.map((nested) => {
+      if (ctx.specializedNodes.has(node)) {
+        ctx.referencedTypes.add(nested.id);
+        return `static get ${util.c2t(getDisplayNamePrefix(nested))}() { return ${getFullClassName(nested, ctx)}; }`;
+      }
+      return createNestedNodeProperty(nested, ctx);
+    }),
   );
 
   const defaultValues: string[] = [];
@@ -148,7 +157,7 @@ export function generateStructNode(
   // class's static initializer because the nested type might not be defined yet.
   // FIXME: This might be solvable with topological sorting?
   ctx.concreteLists.push(
-    ...concreteLists.map((field): [string, schema.Field] => [
+    ...concreteLists.map((field): [string, FieldView] => [
       fullClassName,
       field,
     ]),
@@ -172,8 +181,8 @@ export function generateStructNode(
 export function generateStructFieldMethods(
   ctx: CodeGeneratorFileContext,
   members: string[],
-  node: schema.Node,
-  field: schema.Field,
+  node: StructView,
+  field: FieldView,
   fieldIndex: number,
 ): void {
   let jsType: string;
@@ -184,7 +193,7 @@ export function generateStructFieldMethods(
     jsType = getJsType(ctx, slotType, false);
     whichType = slotType.which();
   } else if (field._isGroup) {
-    jsType = getFullClassName(lookupNode(ctx, field.group.typeId));
+    jsType = getFullClassName(resolveGroup(ctx, node, field), ctx);
     whichType = "group";
   } else {
     throw new Error(format(E.GEN_UNKNOWN_STRUCT_FIELD, field.which()));
@@ -201,7 +210,7 @@ export function generateStructFieldMethods(
   const accessorName = name === "constructor" ? "$constructor" : name;
   const capitalizedName = util.c2t(name);
   const { discriminantValue } = field;
-  const fullClassName = getFullClassName(node);
+  const fullClassName = getFullClassName(node, ctx);
   const hadExplicitDefault = field._isSlot && field.slot.hadExplicitDefault;
   const maybeDefaultArg = hadExplicitDefault
     ? `, ${fullClassName}._capnp.default${capitalizedName}`
@@ -412,7 +421,7 @@ export function generateStructFieldMethods(
  * @throws {Error} If the field type is not supported for default values
  */
 
-export function generateDefaultValue(field: schema.Field): string {
+export function generateDefaultValue(field: FieldView): string {
   const { name, slot } = field;
   const whichSlotType = slot.type.which();
   const primitive = Primitives[whichSlotType];
@@ -472,7 +481,7 @@ export function generateDefaultValue(field: schema.Field): string {
 
 export function createConcreteListProperty(
   ctx: CodeGeneratorFileContext,
-  field: schema.Field,
+  field: FieldView,
 ): string {
   const name = `_${util.c2t(field.name)}`;
   const type = getJsType(ctx, field.slot.type, true);
@@ -481,7 +490,7 @@ export function createConcreteListProperty(
 
 export function createUnionConstProperty(
   fullClassName: string,
-  field: schema.Field,
+  field: FieldView,
 ): string {
   const name = util.c2s(field.name);
   const initializer = `${fullClassName}_Which.${name}`;
@@ -491,8 +500,8 @@ export function createUnionConstProperty(
 
 function createFieldMetadata(
   ctx: CodeGeneratorFileContext,
-  node: schema.Node,
-  field: schema.Field,
+  node: StructView,
+  field: FieldView,
   fieldIndex: number,
 ): string {
   const discriminant =
@@ -514,7 +523,7 @@ function createFieldMetadata(
   throw new Error(format(E.GEN_UNKNOWN_STRUCT_FIELD, field.which()));
 }
 
-function getFieldOrdinal(field: schema.Field, fallback: number): number {
+function getFieldOrdinal(field: FieldView, fallback: number): number {
   return field.ordinal.which() === schema.Field_Ordinal.EXPLICIT
     ? field.ordinal.explicit
     : fallback;
@@ -522,7 +531,7 @@ function getFieldOrdinal(field: schema.Field, fallback: number): number {
 
 function createTypeMetadata(
   ctx: CodeGeneratorFileContext,
-  type: schema.Type,
+  type: TypeView,
 ): string {
   switch (type.which()) {
     case schema.Type.ANY_POINTER: {
@@ -596,7 +605,7 @@ function createTypeMetadata(
 
 function createNodeTypeMetadata(
   kind: "enum" | "group" | "interface" | "struct",
-  node: schema.Node,
+  node: StructView,
 ): string {
   const idHex = node.id.toString(16);
   return `{ kind: "${kind}", typeId: ${createBigInt(node.id)}, typeIdHex: "${idHex}", displayName: ${JSON.stringify(getDisplayNamePrefix(node))} }`;
@@ -705,8 +714,11 @@ export function createValue(value: schema.Value): string {
   return `$.readRawPointer(new Uint8Array([${values.join(",")}]).buffer)`;
 }
 
-export function createNestedNodeProperty(node: schema.Node): string {
+export function createNestedNodeProperty(
+  node: schema.Node,
+  ctx: CodeGeneratorFileContext,
+): string {
   const name = getDisplayNamePrefix(node);
-  const initializer = getFullClassName(node);
+  const initializer = getFullClassName(node, ctx);
   return `static readonly ${name} = ${initializer};`;
 }

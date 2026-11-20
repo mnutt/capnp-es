@@ -1,4 +1,4 @@
-import * as schema from "../../capnp/schema";
+import type { FieldView } from "../schema-view";
 import { getConcreteListType } from "../node-util";
 import * as util from "../util";
 import type { CodeGeneratorFileContext } from ".";
@@ -16,7 +16,7 @@ import type { CodeGeneratorFileContext } from ".";
 export function generateConcreteListInitializer(
   ctx: CodeGeneratorFileContext,
   fullClassName: string,
-  field: schema.Field,
+  field: FieldView,
 ): void {
   const name = `_${util.c2t(field.name)}`;
   const type = getConcreteListType(ctx, field.slot.type);

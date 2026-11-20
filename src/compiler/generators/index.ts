@@ -1,3 +1,4 @@
+import type { FieldView, StructView } from "../schema-view";
 import * as schema from "../../capnp/schema";
 import { format } from "../../util";
 import * as E from "../errors";
@@ -131,9 +132,15 @@ export class CodeGeneratorFileContext {
   readonly imports: schema.CodeGeneratorRequest_RequestedFile_Import[];
 
   // outputs
-  concreteLists: Array<[string, schema.Field]> = [];
+  concreteLists: Array<[string, FieldView]> = [];
   generatedNodeIds = new Set<string>();
-  generatedResultsPromiseIds = new Set<bigint>();
+  generatedResultsPromiseIds = new Set<string>();
+  specializations = new Map<string, StructView>();
+  specializedNodes = new Set<StructView>();
+  specializedGroups = new Map<string, StructView>();
+  generatedSpecializations = new Set<string>();
+  referencedTypes = new Set<bigint>();
+  readonly referenceNames = new Map<bigint, string>();
   tsPath = "";
   codeParts: string[] = [];
 
@@ -150,6 +157,45 @@ export class CodeGeneratorFileContext {
     this.sourceInfo = context.sourceInfo;
     this.sourceInfoById = context.sourceInfoById;
     this.imports = file.imports.toArray();
+    // Reserve local declarations before allocating names for imported symbols.
+    // Allocation is independent of the order in which fields discover imports.
+    const usedNames = new Set<string>();
+    const reserve = (name: string) => {
+      for (const suffix of [
+        "",
+        "_Which",
+        "$Client",
+        "$Server",
+        "$Server$Target",
+        "$Promise",
+      ])
+        usedNames.add(name + suffix);
+    };
+    const types = this.nodes.filter(
+      (node) => node._isStruct || node._isEnum || node._isInterface,
+    );
+    for (const node of types)
+      if (
+        this.localNodeIds.has(node.id) ||
+        node.displayName.startsWith(`${this.schemaDisplayName}:`)
+      )
+        reserve(getFullClassName(node));
+    for (const node of types.toSorted((a, b) => {
+      if (a.id < b.id) return -1;
+      return a.id > b.id ? 1 : 0;
+    })) {
+      if (
+        this.localNodeIds.has(node.id) ||
+        node.displayName.startsWith(`${this.schemaDisplayName}:`)
+      )
+        continue;
+      const original = getFullClassName(node);
+      const name = usedNames.has(original)
+        ? `${original}$Import${node.id.toString(16)}`
+        : original;
+      this.referenceNames.set(node.id, name);
+      reserve(name);
+    }
   }
 
   get req(): schema.CodeGeneratorRequest {

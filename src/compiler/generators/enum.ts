@@ -1,4 +1,3 @@
-import * as schema from "../../capnp/schema";
 import { compareCodeOrder, lookupNodeSourceInfo } from "../node-util";
 import * as util from "../util";
 import type { CodeGeneratorFileContext } from ".";
@@ -15,8 +14,12 @@ import { extractJSDocs } from "./helpers";
 export function generateEnumNode(
   ctx: CodeGeneratorFileContext,
   className: string,
-  parentNode: schema.Node,
-  fields: schema.Enumerant[] | schema.Field[],
+  parentNode: { readonly id: bigint },
+  fields: readonly {
+    readonly name: string;
+    readonly codeOrder: number;
+    readonly discriminantValue?: number;
+  }[],
 ): void {
   const fieldIndexInCodeOrder = fields
     .map(({ codeOrder }, fieldIndex) => ({ fieldIndex, codeOrder }))
@@ -29,7 +32,7 @@ export function generateEnumNode(
     const field = fields[index];
     const docComment = extractJSDocs(sourceInfo?.members.at(index));
     const key = util.c2s(field.name);
-    const val = (field as schema.Field).discriminantValue || index;
+    const val = field.discriminantValue || index;
     return `
       ${docComment}
       ${key}: ${val}`;
