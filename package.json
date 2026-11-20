@@ -1,6 +1,6 @@
 {
-  "name": "capnp-es",
-  "version": "0.0.14",
+  "name": "@mnutt/capnp-es",
+  "version": "0.5.0",
   "description": "TypeScript implementation of the Cap'n Proto serialization.",
   "repository": "unjs/capnp-es",
   "license": "MIT",
@@ -53,7 +53,7 @@
     "bench:measure": "node test/bench/run-measure.mjs",
     "build": "pnpm build:std && unbuild",
     "build:std": "node ./scripts/build-std.mjs",
-    "capnp-es": "jiti ./src/compiler/capnpc-js.ts",
+    "capnp-es": "node ./scripts/compiler.mjs",
     "dev": "vitest dev",
     "lint": "eslint . && prettier -c .",
     "lint:fix": "automd && eslint . --fix && prettier -w .",
