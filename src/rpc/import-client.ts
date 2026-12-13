@@ -8,14 +8,14 @@ import { Answer } from "./answer";
 import { ErrorAnswer } from "./error-answer";
 import { newMessage } from "./capability";
 import { RPC_IMPORT_CLOSED } from "../errors";
-import { CallQueue, callQueueSize } from "./call-queue";
+import { CallQueue } from "./call-queue";
 
 // An ImportClient implements Client for a remote capability.
 export class ImportClient implements Client {
   closed = false;
   resolved?: Client;
   embargoId?: number;
-  embargoQueue = new CallQueue(callQueueSize);
+  embargoQueue?: CallQueue;
 
   constructor(
     public conn: Conn,
@@ -29,6 +29,7 @@ export class ImportClient implements Client {
       return new ErrorAnswer(new Error(RPC_IMPORT_CLOSED));
     }
     if (this.embargoId !== undefined && this.resolved) {
+      this.embargoQueue ??= new CallQueue();
       return this.embargoQueue.push(cl);
     }
     if (this.resolved) {
@@ -85,7 +86,7 @@ export class ImportClient implements Client {
     if (!resolved) {
       return true;
     }
-    this.embargoQueue.flushTo(resolved);
+    this.embargoQueue?.flushTo(resolved);
     return true;
   }
 
@@ -94,7 +95,9 @@ export class ImportClient implements Client {
       return;
     }
     this.closed = true;
-    this.embargoQueue.rejectAll(new Error(RPC_IMPORT_CLOSED));
+    if (this.embargoQueue?.length) {
+      this.embargoQueue.rejectAll(new Error(RPC_IMPORT_CLOSED));
+    }
     this.embargoId = undefined;
     this.resolved?.close();
     this.conn.releaseImportAll(this.id);

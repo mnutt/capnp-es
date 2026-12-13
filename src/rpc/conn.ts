@@ -950,7 +950,7 @@ export class Conn {
         const c = entry.rc._client;
         if (c instanceof ImportClient) {
           c.closed = true;
-          c.embargoQueue.rejectAll(err);
+          c.embargoQueue?.rejectAll(err);
           c.resolved?.close();
           c.resolved = undefined;
           c.embargoId = undefined;

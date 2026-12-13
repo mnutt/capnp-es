@@ -372,6 +372,19 @@ describe("Conn level-1 message dispatch", () => {
     t.deepEqual(target.order, [1, 2, 3]);
   });
 
+  test("an embargo without calls needs no queue", () => {
+    const conn = new TestConn(new TestTransport());
+    const ref = conn.addImport(7, true);
+    const base = conn.imports[7].rc._client as ImportClient;
+    base.setResolved(new CountingClient());
+    base.activateEmbargo(42);
+    t.equal(base.embargoQueue, undefined);
+    t.isTrue(base.liftEmbargo(42));
+    ref.close();
+    t.isTrue(base.closed);
+    t.equal(base.embargoQueue, undefined);
+  });
+
   test("import embargo queues calls until receiverLoopback", () => {
     const transport = new TestTransport();
     const conn = new TestConn(transport);
