@@ -41,6 +41,26 @@ Use `npx capnp-es --help` for full usage info.
 
 See [playground](./playground/) for examples and learn more about `.capnp` schema in [language docs](https://capnproto.org/language.html).
 
+### Browser generation
+
+Use `--browser` to let bundlers remove unused schema declarations and runtime
+helpers. Import the types you use by name. The compiler retains reflection
+metadata, ownership methods and RPC support. Optionally repeat `--root` to
+limit the generated files to specific exports and their dependencies.
+
+```sh
+npx capnp-es --browser -ots:generated \
+  --root='playground/addressbook.ts#AddressBook' playground/addressbook.capnp
+```
+
+With the standard runtime, `--browser` alone registers interfaces when a
+client or server is constructed. For dispatch by ID before construction,
+call `Registry.ensureRegistered(MyInterface.Client)` during startup.
+Explicit roots retain import-time registration. Specify each root using the
+generated TypeScript path before the output directory prefix.
+See [browser generation](./docs/browser-generation.md) for the compiler API,
+cross-file imports and bundle measurements.
+
 ### Reading Messages
 
 Here's a quick usage example:

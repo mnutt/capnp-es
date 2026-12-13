@@ -18,18 +18,16 @@ import { existsSync } from "node:fs";
  * @param outFormat - The default output format
  */
 export async function cliMain(outFormat: "js" | "ts" | "dts") {
-  let outFormats: string[] = [outFormat];
-  let outDir: string | undefined;
   try {
+    const { sources, options, outFormats, outDir, roots, browser } =
+      parseOptions(outFormat);
     let dataBuf: Buffer = await readStdin();
     if (dataBuf.length === 0) {
-      const parsedOptions = parseOptions();
-      outFormats = parsedOptions.outFormats;
-      outDir = parsedOptions.outDir;
-      const { sources, options } = parsedOptions;
       dataBuf = await execCapnpc(sources, options);
     }
     const { files } = await compileAll(dataBuf, {
+      browser,
+      roots: roots.length > 0 ? roots : undefined,
       ts: outFormats.includes("ts"),
       js: outFormats.includes("js"),
       dts: outFormats.includes("dts"),
@@ -52,10 +50,12 @@ export async function cliMain(outFormat: "js" | "ts" | "dts") {
  *   - outFormats: Array of output format strings ("js", "ts", "dts")
  *   - outDir: Optional output directory for generated files
  */
-function parseOptions() {
+function parseOptions(outFormat: string) {
+  const roots: string[] = [];
+  let browser = false;
   const sources: string[] = [];
   const options: string[] = [];
-  let outFormats: string[] = ["js"];
+  let outFormats: string[] = [outFormat];
   let outDir: string | undefined;
 
   for (const arg of process.argv.slice(2)) {
@@ -63,7 +63,13 @@ function parseOptions() {
       console.log(usage);
       process.exit(0);
     }
-    if (!arg.startsWith("-")) {
+    if (arg === "--browser") {
+      browser = true;
+    } else if (arg.startsWith("--root=")) {
+      roots.push(arg.slice(7));
+    } else if (arg === "--root") {
+      throw new Error("Expected --root=generated.ts#Export");
+    } else if (!arg.startsWith("-")) {
       // <source>
       sources.push(arg);
     } else if (arg.startsWith("--output=") || arg.startsWith("-o")) {
@@ -82,7 +88,7 @@ function parseOptions() {
     }
   }
 
-  return { sources, options, outFormats, outDir };
+  return { sources, options, outFormats, outDir, roots, browser };
 }
 
 /**
@@ -199,6 +205,10 @@ Usage: capnp-es [<option>...] <source>...
 Compiles Cap'n Proto schema files and generates corresponding source code for javascript and typescript.
 
 Options:
+    --browser
+        Use tree-shakable helpers with the standard runtime.
+    --root=<generated.ts>#<Export>
+        Emit the selected export and its dependencies. Repeat for additional roots.
     -o<lang>[:<dir>], --output=<lang>[:<dir>]
         Specify the output language (js,ts,dts) and optional output directory.
     -I<dir>, --import-path=<dir>

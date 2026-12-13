@@ -10,11 +10,12 @@ import {
   needsConcreteListClass,
   lookupNodeSourceInfo,
   getJsType,
+  getConcreteListType,
 } from "../node-util";
 import * as util from "../util";
 import { generateEnumNode } from "./enum";
 import type { CodeGeneratorFileContext } from ".";
-import { createBigInt, extractJSDocs } from "./helpers";
+import { createBigInt, schemaIdProperties, extractJSDocs } from "./helpers";
 import { Primitives, ConcreteListType } from "../constants";
 import * as E from "../errors";
 import {
@@ -49,7 +50,6 @@ export function generateStructNode(
     .map(({ id }) => lookupNode(ctx, id))
     .filter((node) => !node._isConst && !node._isAnnotation);
   const nodeId = node.id;
-  const nodeIdHex = nodeId.toString(16);
   const unionFields = getUnnamedUnionFields(node);
 
   const { struct } = node;
@@ -82,12 +82,12 @@ export function generateStructNode(
   members.push(
     ...consts.map((node) => {
       const name = util.c2s(getDisplayNamePrefix(node));
-      const value = createValue(node.const.value);
+      const value = createValue(node.const.value, ctx);
       return `static readonly ${name} = ${value}`;
     }),
     ...unionFields
       .sort(compareCodeOrder)
-      .map((field) => createUnionConstProperty(fullClassName, field)),
+      .map((field) => createUnionConstProperty(fullClassName, field, ctx)),
     ...nestedNodes.map((nested) => {
       if (ctx.specializedNodes.has(node)) {
         ctx.referencedTypes.add(nested.id);
@@ -111,17 +111,15 @@ export function generateStructNode(
 
   members.push(
     `
-      static readonly _capnp = {
+      static readonly _capnp = ${ctx.pureInitializer(`{
         displayName: "${displayNamePrefix}",
-        id: "${nodeIdHex}",
-        typeId: ${createBigInt(nodeId)},
-        typeIdHex: "${nodeIdHex}",
+        ${schemaIdProperties(ctx, nodeId)},
         size: new $.ObjectSize(${dataByteLength}, ${pointerCount}),
         fields: [
           ${fieldIndexInCodeOrder.map((index) => createFieldMetadata(ctx, node, fields[index], index)).join(",\n")}
         ] as const,
         ${defaultValues.join(",")}
-      }`,
+      }`)}`,
     ...concreteLists.map((field) => createConcreteListProperty(ctx, field)),
   );
 
@@ -138,7 +136,7 @@ export function generateStructNode(
   if (hasUnnamedUnion) {
     members.push(`
       which(): ${fullClassName}_Which {
-        return $.utils.getUint16(${discriminantOffset * 2}, this) as ${fullClassName}_Which;
+        return ${ctx.utils}.getUint16(${discriminantOffset * 2}, this) as ${fullClassName}_Which;
       }
     `);
   }
@@ -152,6 +150,8 @@ export function generateStructNode(
   }`;
 
   ctx.codeParts.push(classCode);
+
+  if (ctx.standardBrowser) return;
 
   // Write out the concrete list type initializer after all the class definitions. It can't be initialized within the
   // class's static initializer because the nested type might not be defined yet.
@@ -230,8 +230,8 @@ export function generateStructFieldMethods(
       adopt = true;
       disown = true;
       has = true;
-      get = `$.utils.getPointer(${offset}, this${maybeDefaultArg})`;
-      set = `$.utils.copyFrom(value, ${get})`;
+      get = `${ctx.utils}.getPointer(${offset}, this${maybeDefaultArg})`;
+      set = `${ctx.utils}.copyFrom(value, ${get})`;
       break;
     }
 
@@ -250,8 +250,8 @@ export function generateStructFieldMethods(
       const { byteLength, getter, setter } = Primitives[whichType];
       // NOTE: For a BOOL type this is actually a bit offset; `byteLength` will be `1` in that case.
       const byteOffset = offset * byteLength;
-      get = `$.utils.${getter}(${byteOffset}, this${maybeDefaultArg})`;
-      set = `$.utils.${setter}(${byteOffset}, value, this${maybeDefaultArg})`;
+      get = `${ctx.utils}.${getter}(${byteOffset}, this${maybeDefaultArg})`;
+      set = `${ctx.utils}.${setter}(${byteOffset}, value, this${maybeDefaultArg})`;
       if (whichType === schema.Type.ENUM) {
         get = `${get} as ${jsType}`;
       }
@@ -262,15 +262,15 @@ export function generateStructFieldMethods(
       adopt = true;
       disown = true;
       has = true;
-      get = `$.utils.getData(${offset}, this${maybeDefaultArg})`;
-      set = `$.utils.copyFrom(value, $.utils.getPointer(${offset}, this))`;
-      init = `$.utils.initData(${offset}, length, this)`;
+      get = `${ctx.utils}.getData(${offset}, this${maybeDefaultArg})`;
+      set = `${ctx.utils}.copyFrom(value, ${ctx.utils}.getPointer(${offset}, this))`;
+      init = `${ctx.utils}.initData(${offset}, length, this)`;
       break;
     }
 
     case schema.Type.INTERFACE: {
-      get = `new ${jsType}($.utils.getInterfaceClientOrNullAt(${offset}, this))`;
-      set = `$.utils.setInterfacePointer(this.segment.message.addCap(value.client), $.utils.getPointer(${offset}, this))`;
+      get = `new ${jsType}(${ctx.utils}.getInterfaceClientOrNullAt(${offset}, this))`;
+      set = `${ctx.utils}.setInterfacePointer(this.segment.message.addCap(value.client), ${ctx.utils}.getPointer(${offset}, this))`;
       break;
     }
 
@@ -292,9 +292,9 @@ export function generateStructFieldMethods(
       adopt = true;
       disown = true;
       has = true;
-      get = `$.utils.getList(${offset}, ${listClass}, this${maybeDefaultArg})`;
-      set = `$.utils.copyFrom(value, $.utils.getPointer(${offset}, this))`;
-      init = `$.utils.initList(${offset}, ${listClass}, length, this)`;
+      get = `${ctx.utils}.getList(${offset}, ${listClass}, this${maybeDefaultArg})`;
+      set = `${ctx.utils}.copyFrom(value, ${ctx.utils}.getPointer(${offset}, this))`;
+      init = `${ctx.utils}.initList(${offset}, ${listClass}, length, this)`;
       if (elementType === schema.Type.ENUM) {
         get = `${get} as ${jsType}`;
         init = `${init} as ${jsType}`;
@@ -306,15 +306,15 @@ export function generateStructFieldMethods(
       adopt = true;
       disown = true;
       has = true;
-      get = `$.utils.getStruct(${offset}, ${jsType}, this${maybeDefaultArg})`;
-      set = `$.utils.copyFrom(value, $.utils.getPointer(${offset}, this))`;
-      init = `$.utils.initStructAt(${offset}, ${jsType}, this)`;
+      get = `${ctx.utils}.getStruct(${offset}, ${jsType}, this${maybeDefaultArg})`;
+      set = `${ctx.utils}.copyFrom(value, ${ctx.utils}.getPointer(${offset}, this))`;
+      init = `${ctx.utils}.initStructAt(${offset}, ${jsType}, this)`;
       break;
     }
 
     case schema.Type.TEXT: {
-      get = `$.utils.getText(${offset}, this${maybeDefaultArg})`;
-      set = `$.utils.setText(${offset}, value, this)`;
+      get = `${ctx.utils}.getText(${offset}, this${maybeDefaultArg})`;
+      set = `${ctx.utils}.setText(${offset}, value, this)`;
       break;
     }
 
@@ -326,7 +326,7 @@ export function generateStructFieldMethods(
       if (hadExplicitDefault) {
         throw new Error(format(E.GEN_EXPLICIT_DEFAULT_NON_PRIMITIVE, "group"));
       }
-      get = `$.utils.getAs(${jsType}, this)`;
+      get = `${ctx.utils}.getAs(${jsType}, this)`;
       init = get;
       break;
     }
@@ -340,8 +340,8 @@ export function generateStructFieldMethods(
   if (adopt) {
     members.push(`
       _adopt${capitalizedName}(value: $.Orphan<${jsType}>): void {
-        ${union ? `$.utils.setUint16(${discriminantOffset * 2}, ${discriminantValue}, this);` : ""}
-        $.utils.adopt(value, $.utils.getPointer(${offset}, this));
+        ${union ? `${ctx.utils}.setUint16(${discriminantOffset * 2}, ${discriminantValue}, this);` : ""}
+        ${ctx.utils}.adopt(value, ${ctx.utils}.getPointer(${offset}, this));
       }
     `);
   }
@@ -349,7 +349,7 @@ export function generateStructFieldMethods(
   if (disown) {
     members.push(`
       _disown${capitalizedName}(): $.Orphan<${jsType}> {
-        return $.utils.disown(this.${name === "constructor" ? `$${name}` : name});
+        return ${ctx.utils}.disown(this.${name === "constructor" ? `$${name}` : name});
       }
     `);
   }
@@ -362,7 +362,7 @@ export function generateStructFieldMethods(
     members.push(`
       ${docComment}
       get ${accessorName}(): ${jsType} {
-        ${union ? `$.utils.testWhich(${JSON.stringify(name)}, $.utils.getUint16(${discriminantOffset * 2}, this), ${discriminantValue}, this);` : ""}
+        ${union ? `${ctx.utils}.testWhich(${JSON.stringify(name)}, ${ctx.utils}.getUint16(${discriminantOffset * 2}, this), ${discriminantValue}, this);` : ""}
         return ${get};
       }
     `);
@@ -371,7 +371,7 @@ export function generateStructFieldMethods(
   if (has) {
     members.push(`
       _has${capitalizedName}(): boolean {
-        return !$.utils.isNull($.utils.getPointer(${offset}, this));
+        return !${ctx.utils}.isNull(${ctx.utils}.getPointer(${offset}, this));
       }
     `);
   }
@@ -383,7 +383,7 @@ export function generateStructFieldMethods(
         : "";
     members.push(`
       _init${capitalizedName}(${params}): ${jsType} {
-        ${union ? `$.utils.setUint16(${discriminantOffset * 2}, ${discriminantValue}, this);` : ""}
+        ${union ? `${ctx.utils}.setUint16(${discriminantOffset * 2}, ${discriminantValue}, this);` : ""}
         return ${init};
       }
     `);
@@ -392,7 +392,7 @@ export function generateStructFieldMethods(
   if (union) {
     members.push(`
       get _is${capitalizedName}(): boolean {
-        return $.utils.getUint16(${discriminantOffset * 2}, this) === ${discriminantValue};
+        return ${ctx.utils}.getUint16(${discriminantOffset * 2}, this) === ${discriminantValue};
       }
     `);
   }
@@ -401,7 +401,7 @@ export function generateStructFieldMethods(
     const param = set ? `value: ${jsType}` : `_: true`;
     members.push(`
       set ${accessorName}(${param}) {
-        ${union ? `$.utils.setUint16(${discriminantOffset * 2}, ${discriminantValue}, this);` : ""}
+        ${union ? `${ctx.utils}.setUint16(${discriminantOffset * 2}, ${discriminantValue}, this);` : ""}
         ${set ? `${set};` : ""}
       }
     `);
@@ -485,15 +485,26 @@ export function createConcreteListProperty(
 ): string {
   const name = `_${util.c2t(field.name)}`;
   const type = getJsType(ctx, field.slot.type, true);
+  if (ctx.standardBrowser) {
+    // Resolve forward and recursive references on first use. Keep the public
+    // list constructor writable and stable without a module-level assignment.
+    const init = getConcreteListType(ctx, field.slot.type);
+    return `private static $${name}?: ${type};
+      static get ${name}(): ${type} { return this.$${name} ??= ${init}; }
+      static set ${name}(value: ${type}) { this.$${name} = value; }`;
+  }
   return `static ${name}: ${type};`;
 }
 
 export function createUnionConstProperty(
   fullClassName: string,
   field: FieldView,
+  ctx: CodeGeneratorFileContext,
 ): string {
   const name = util.c2s(field.name);
-  const initializer = `${fullClassName}_Which.${name}`;
+  const initializer = ctx.standardBrowser
+    ? field.discriminantValue
+    : `${fullClassName}_Which.${name}`;
 
   return `static readonly ${name} = ${initializer};`;
 }
@@ -611,7 +622,10 @@ function createNodeTypeMetadata(
   return `{ kind: "${kind}", typeId: ${createBigInt(node.id)}, typeIdHex: "${idHex}", displayName: ${JSON.stringify(getDisplayNamePrefix(node))} }`;
 }
 
-export function createValue(value: schema.Value): string {
+export function createValue(
+  value: schema.Value,
+  ctx?: CodeGeneratorFileContext,
+): string {
   let p: capnp.Pointer;
 
   switch (value.which()) {
@@ -711,7 +725,8 @@ export function createValue(value: schema.Value): string {
     values.push(`0x${pad(buf[i].toString(16), 2)}`);
   }
 
-  return `$.readRawPointer(new Uint8Array([${values.join(",")}]).buffer)`;
+  const pointer = `$.readRawPointer(new Uint8Array([${values.join(",")}]).buffer)`;
+  return ctx ? ctx.pureInitializer(pointer) : pointer;
 }
 
 export function createNestedNodeProperty(

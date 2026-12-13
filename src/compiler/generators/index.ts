@@ -101,7 +101,11 @@ export class CodeGeneratorContext {
   readonly sourceInfoById: Map<bigint, schema.Node_SourceInfo>;
   files: CodeGeneratorFileContext[] = [];
 
-  constructor(public readonly req: schema.CodeGeneratorRequest) {
+  constructor(
+    public readonly req: schema.CodeGeneratorRequest,
+    readonly browser = false,
+    readonly hasRoots = false,
+  ) {
     this.nodes = req.nodes.toArray();
     this.nodeById = new Map(this.nodes.map((node) => [node.id, node]));
     this.nodesByScopeId = new Map();
@@ -143,6 +147,24 @@ export class CodeGeneratorFileContext {
   readonly referenceNames = new Map<bigint, string>();
   tsPath = "";
   codeParts: string[] = [];
+  standardBrowser = false;
+
+  get utils() {
+    return this.standardBrowser ? "$utils" : "$.utils";
+  }
+
+  // Keep the whole initializer removable, including property reads and
+  // object spreads that bundlers otherwise treat as potential side effects.
+  pureInitializer(expression: string) {
+    return this.standardBrowser
+      ? `/* @__PURE__ */ (() => (${expression}))()`
+      : expression;
+  }
+
+  // Explicit roots may be requested solely for dynamic RPC dispatch.
+  get lazyRegistration() {
+    return this.standardBrowser && !this.context.hasRoots;
+  }
 
   constructor(
     public readonly context: CodeGeneratorContext,

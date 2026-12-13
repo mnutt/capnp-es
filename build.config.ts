@@ -4,6 +4,7 @@ export default defineBuildConfig({
   declaration: true,
   entries: [
     "./src/index.ts",
+    "./src/utils.ts",
     "./src/compiler/index.ts",
     "./src/node/index.ts",
     "./src/compiler/capnpc-js.ts",

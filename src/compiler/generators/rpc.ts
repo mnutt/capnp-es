@@ -170,6 +170,7 @@ export function generateServer(
         super(target, [
           ${codeServerMethods.join(",\n")}
         ]);
+        ${ctx.lazyRegistration ? `$.Registry.ensureRegistered(${clientName});` : ""}
         this.target = target;
       }
       client(): ${clientName} {
@@ -211,9 +212,16 @@ export function generateClient(
     client: $.Client;
     static readonly interfaceId: bigint = ${createBigInt(node.id)};
     constructor(client: $.Client) {
+      ${ctx.lazyRegistration ? `$.Registry.ensureRegistered(${clientName});` : ""}
       this.client = client;
     }
   `);
+
+  if (ctx.lazyRegistration && superclasses.length > 0) {
+    members.push(
+      `static readonly $superclasses = [${superclasses.map((node) => getFullClassName(node, ctx) + "$Client").join(", ")}];`,
+    );
+  }
 
   const methods: string[] = [];
   const methodDefs: string[] = [];
@@ -246,16 +254,16 @@ export function generateClient(
   members.push(`
     static readonly ${ownMethodsName}: [
       ${methodDefTypes.join(",\n")}
-    ] = [
+    ] = ${ctx.pureInitializer(`[
       ${methodDefs.join(",\n")}
-    ];
+    ]`)};
     ${
       superclasses.length === 0
         ? ""
-        : `static readonly methods: $.Method<any, any>[] = [
+        : `static readonly methods: $.Method<any, any>[] = ${ctx.pureInitializer(`[
       ${superclasses.map((node) => `...${getFullClassName(node, ctx)}$Client.methods`).join(",\n")},
       ...${clientName}.ownMethods
-    ];`
+    ]`)};`
     }
     ${methods.join("\n")}
     `);
@@ -264,7 +272,7 @@ export function generateClient(
     export class ${clientName} {
       ${members.join("\n")}
     }
-    $.Registry.register(${clientName}.interfaceId, ${clientName});
+    ${ctx.lazyRegistration ? "" : `$.Registry.register(${clientName}.interfaceId, ${clientName});`}
   `);
 }
 

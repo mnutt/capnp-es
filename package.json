@@ -11,6 +11,10 @@
       "types": "./dist/index.d.mts",
       "default": "./dist/index.mjs"
     },
+    "./utils": {
+      "types": "./dist/utils.d.mts",
+      "default": "./dist/utils.mjs"
+    },
     "./compiler": {
       "types": "./dist/compiler/index.d.mts",
       "default": "./dist/compiler/index.mjs"
@@ -86,6 +90,7 @@
     "mitata": "^1.0.34",
     "prettier": "^3.8.1",
     "protobufjs": "^8.0.0",
+    "rollup": "^4.55.1",
     "typescript": "^5.9.3",
     "unbuild": "^3.6.1",
     "vite-tsconfig-paths": "^6.1.0",

@@ -1,3 +1,4 @@
+import type { CodeGeneratorFileContext } from ".";
 import * as schema from "../../capnp/schema";
 
 export function createBigInt(value: bigint): string {
@@ -33,4 +34,13 @@ export function extractJSDocs(
       .join("\n") +
     "\n*/"
   );
+}
+
+export function schemaIdProperties(
+  ctx: CodeGeneratorFileContext,
+  id: bigint,
+): string {
+  if (ctx.standardBrowser) return `...$utils.schemaIds(${createBigInt(id)})`;
+  const hex = id.toString(16);
+  return `id: "${hex}", typeId: ${createBigInt(id)}, typeIdHex: "${hex}"`;
 }

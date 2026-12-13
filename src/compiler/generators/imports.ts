@@ -43,6 +43,10 @@ export function generateCapnpImport(ctx: CodeGeneratorFileContext): void {
     importAnnotation === undefined ? "capnp-es" : importAnnotation.value.text;
 
   ctx.codeParts.push(`import * as $ from '${importPath}';`);
+  if (ctx.context.browser && !importAnnotation) {
+    ctx.standardBrowser = true;
+    ctx.codeParts.push('import * as $utils from "capnp-es/utils";');
+  }
 }
 
 /**

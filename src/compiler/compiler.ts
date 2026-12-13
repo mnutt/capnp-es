@@ -1,6 +1,7 @@
 // Based on https://github.com/jdiaz5513/capnp-ts (MIT - Julián Díaz)
 
 import ts from "typescript";
+import { selectRoots } from "./select-roots";
 import { discoverSpecializations, generateSpecializations } from "./generics";
 import { dirname, join, normalize, relative } from "node:path/posix";
 import * as s from "../capnp/schema.ts";
@@ -40,6 +41,10 @@ import {
 export async function compileAll(
   codeGenRequest: Buffer,
   opts?: {
+    /** Use tree-shakable runtime helpers with the standard runtime. */
+    browser?: boolean;
+    /** Generated module and export names, e.g. "addressbook.ts#AddressBook". */
+    roots?: readonly string[];
     ts?: boolean;
     js?: boolean;
     dts?: boolean;
@@ -57,13 +62,19 @@ export async function compileAll(
   const message = new Message(codeGenRequest, false);
   message._capnp.traversalLimit = traversalLimit;
   const req = message.getRoot(s.CodeGeneratorRequest);
-  const ctx = new CodeGeneratorContext(req);
+  const ctx = new CodeGeneratorContext(
+    req,
+    opts?.browser,
+    opts?.roots !== undefined,
+  );
   ctx.files = req.requestedFiles.map((file) => loadRequestedFile(ctx, file));
 
   // Compile files in memory
   const files = new Map<string, string>(
     ctx.files.map((file) => [file.tsPath, compileFile(file)]),
   );
+
+  if (opts?.roots) selectRoots(files, opts.roots);
 
   // Transpile .d.ts and .js files
   tsCompile(files, opts?.dts === true, opts?.js === true, opts?.tsconfig);
@@ -204,24 +215,6 @@ function tsCompile(
   };
   compilerHost.resolveModuleNames = (moduleNames, containingFile) =>
     moduleNames.map((moduleName) => {
-      if (moduleName === "capnp-es") {
-        return {
-          resolvedFileName: join(process.cwd(), "src/index.ts"),
-          extension: ts.Extension.Ts,
-        };
-      }
-
-      if (moduleName.startsWith("capnp-es/")) {
-        return {
-          resolvedFileName: join(
-            process.cwd(),
-            "src",
-            `${moduleName.slice("capnp-es/".length)}.ts`,
-          ),
-          extension: ts.Extension.Ts,
-        };
-      }
-
       if (moduleName.startsWith(".") && moduleName.endsWith(".js")) {
         const resolvedModule = normalize(
           join(dirname(containingFile), moduleName),
@@ -235,12 +228,27 @@ function tsCompile(
         }
       }
 
-      return ts.resolveModuleName(
+      const resolved = ts.resolveModuleName(
         moduleName,
         containingFile,
         compileOptions,
         compilerHost,
       ).resolvedModule;
+      // In a checkout without an installed runtime, use the local sources.
+      if (
+        !resolved &&
+        (moduleName === "capnp-es" || moduleName.startsWith("capnp-es/"))
+      ) {
+        const entry =
+          moduleName === "capnp-es"
+            ? "index"
+            : moduleName.slice("capnp-es/".length);
+        return {
+          resolvedFileName: join(process.cwd(), "src", `${entry}.ts`),
+          extension: ts.Extension.Ts,
+        };
+      }
+      return resolved;
     });
 
   const program = ts.createProgram(
@@ -249,12 +257,13 @@ function tsCompile(
     compilerHost,
   );
 
-  const emitResult = program.emit();
+  // Imported runtime sources participate in type checking only.
+  const emitResult = [...files.keys()].flatMap((path) => {
+    const file = program.getSourceFile(path);
+    return file ? program.emit(file).diagnostics : [];
+  });
 
-  const allDiagnostics = [
-    ...ts.getPreEmitDiagnostics(program),
-    ...emitResult.diagnostics,
-  ];
+  const allDiagnostics = [...ts.getPreEmitDiagnostics(program), ...emitResult];
   if (allDiagnostics.length > 0) {
     for (const diagnostic of allDiagnostics) {
       const message = ts.flattenDiagnosticMessageText(
