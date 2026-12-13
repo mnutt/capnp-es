@@ -1,6 +1,7 @@
 // Based on https://github.com/jdiaz5513/capnp-ts (MIT - Julián Díaz)
 
 import ts from "typescript";
+import { splitLazyInterfaces } from "./split-lazy-interfaces";
 import { selectRoots } from "./select-roots";
 import { discoverSpecializations, generateSpecializations } from "./generics";
 import { dirname, join, normalize, relative } from "node:path/posix";
@@ -74,6 +75,8 @@ export async function compileAll(
 
   if (opts?.roots)
     selectRoots(files, opts.roots, ctx.moduleSpecifierResolutions);
+
+  if (ctx.lazyInterfaceIds.size > 0) splitLazyInterfaces(ctx, files);
 
   // Transpile .d.ts and .js files
   tsCompile(

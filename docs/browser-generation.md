@@ -31,6 +31,68 @@ Registry.ensureRegistered(SharedShell.Client);
 Default generation, custom runtime imports and builds with explicit roots
 retain import-time registration for emitted interfaces.
 
+## Lazy interface references
+
+Use `--browser` with a repeatable `--lazy-interface` for a capability whose
+implementation is only needed on a lazy route. Select the **returned interface**
+by its generated TypeScript path and export name. Use the matching compiler
+and runtime.
+
+```sh
+npx capnp-es --browser --lazy-interface='shell.ts#AdminConfiguration' \
+  -ots:generated shell.capnp
+```
+
+The equivalent `compileAll` options are
+`{ browser: true, lazyInterfaces: ["shell.ts#AdminConfiguration"] }`.
+
+Import the selected interface in the dynamically loaded route. A pipeline
+getter for that interface now takes the class as a required argument. It
+still returns a typed client immediately, so calls can be pipelined before
+the first RPC resolves. The generated client carries its schema ID as a
+literal type. The getter also checks the ID at runtime before creating the
+pipeline, including when called from JavaScript.
+
+```ts
+// In the admin route, loaded with import("./admin.js")
+import { AdminConfiguration } from "./generated/shell.js";
+
+const service = connection.account
+  .adminConfiguration()
+  .getService(AdminConfiguration);
+```
+
+If you await the RPC first, use the same getter on the resolved result.
+Both forms construct and register the client automatically, preserving any
+existing method dispatch table for the same ID.
+
+```ts
+const result = await connection.account.adminConfiguration();
+const service = result.getService(AdminConfiguration);
+```
+
+If a schema already has a field named `getService`, the resolved result
+uses `$getService` for the method. Direct property reads such as
+`result.service` still need a registered client. To use them before
+constructing a client or server, call
+`Registry.ensureRegistered(AdminConfiguration.Client)` in the route.
+An absent `serviceOrNull` returns `null` without registration. Field setters
+and unselected interfaces retain their existing signatures.
+
+For interfaces in another schema the compiler uses type-only references.
+Within a schema it can emit modules under `__capnp_lazy__/shell/` and
+re-export them through `shell.ts`. Reserve `__capnp_lazy__` for the compiler
+and deploy the directory with the public module. The compiler checks for
+collisions with requested and imported schemas. The `moduleSpecifier` hook
+sees the actual `fromPath` and `toPath` of each generated schema import
+and re-export. Use these paths when mapping fragments of the same schema.
+
+Shared runtime dependencies stay in the common module. The bundler controls
+chunk loading, so keep value imports of the selected interface out of the
+eager entry. Inheritance, static references from enclosing types and explicit
+`--root` registration can keep an interface eager. Custom runtime imports
+retain their original bindings.
+
 ## Selecting exports
 
 Use one or more `--root` flags to select generated exports. This is independent

@@ -15,7 +15,12 @@ import {
 import * as util from "../util";
 import { generateEnumNode } from "./enum";
 import type { CodeGeneratorFileContext } from ".";
-import { createBigInt, schemaIdProperties, extractJSDocs } from "./helpers";
+import {
+  checkInterfaceArgument,
+  createBigInt,
+  schemaIdProperties,
+  extractJSDocs,
+} from "./helpers";
 import { Primitives, ConcreteListType } from "../constants";
 import * as E from "../errors";
 import {
@@ -439,7 +444,14 @@ export function generateStructFieldMethods(
 
   const fieldKind = typeInfo?.fieldKind ?? "group";
   const isInterface = typeInfo?.kind === "interface";
+  let lazyType: string | undefined;
+  let clientCtor: string | undefined;
   if (isInterface) {
+    const id = field.slot.type.interface.typeId;
+    if (ctx.isLazyInterface(id)) lazyType = jsType;
+    clientCtor = lazyType
+      ? `($.getRegisteredClient<typeof ${jsType}$Client>(${createBigInt(id)}, "${jsType}"))`
+      : `${jsType}$Client`;
     jsType = `${jsType}$Client`;
   }
 
@@ -498,7 +510,7 @@ export function generateStructFieldMethods(
     }
 
     case "interface": {
-      get = `new ${jsType}(${ctx.utils}.getInterfaceClientOrNullAt(${offset}, this))`;
+      get = `new ${clientCtor}(${ctx.utils}.getInterfaceClientOrNullAt(${offset}, this))`;
       set = `${ctx.utils}.setInterfacePointer(this.segment.message.addCap(value.client), ${ctx.utils}.getPointer(${offset}, this))`;
       break;
     }
@@ -586,10 +598,26 @@ export function generateStructFieldMethods(
       lookupNodeSourceInfo(ctx, node)?.members.at(fieldIndex),
     );
 
+    const checkUnion = union
+      ? `${ctx.utils}.testWhich(${JSON.stringify(name)}, ${ctx.utils}.getUint16(${discriminantOffset * 2}, this), ${discriminantValue}, this);`
+      : "";
+    if (lazyType) {
+      const getter = `get${capitalizedName}`;
+      const method = node.struct.fields.toArray().some((f) => f.name === getter)
+        ? `$${getter}`
+        : getter;
+      members.push(`
+        ${method}(type: typeof ${lazyType}): ${jsType} {
+          ${checkInterfaceArgument(field.slot.type.interface.typeId, lazyType, method)}
+          ${checkUnion}
+          return new type.Client(${ctx.utils}.getInterfaceClientOrNullAt(${offset}, this));
+        }
+      `);
+    }
     members.push(`
       ${docComment}
       get ${accessorName}(): ${jsType} {
-        ${union ? `${ctx.utils}.testWhich(${JSON.stringify(name)}, ${ctx.utils}.getUint16(${discriminantOffset * 2}, this), ${discriminantValue}, this);` : ""}
+        ${checkUnion}
         return ${get};
       }
     `);
@@ -607,7 +635,7 @@ export function generateStructFieldMethods(
     members.push(`
       get ${accessorName}OrNull(): ${jsType} | null {
         const client = $.Interface.fromPointer(${ctx.utils}.getPointer(${offset}, this))?.getClient() ?? null;
-        return client === null ? null : new ${jsType}(client);
+        return client === null ? null : new ${clientCtor}(client);
       }
       set ${accessorName}OrNull(value: ${jsType} | null) {
         if (value === null) {

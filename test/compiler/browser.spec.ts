@@ -1,5 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { relative } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import { build, transformSync } from "esbuild";
 import { rollup } from "rollup";
 import { expect, test } from "vitest";
@@ -293,3 +296,228 @@ test("Rollup drops unrelated declarations and preserves inherited dispatch witho
     transport.close();
   }
 });
+
+test("lazy interface references are type-only across schemas", async () => {
+  const input = request("simple-interface", "import-interface");
+  const lazyInterfaces = ["test/fixtures/simple-interface.ts#SimpleInterface"];
+  await expect(compileAll(input, { lazyInterfaces })).rejects.toThrow(
+    /requires --browser/,
+  );
+  await expect(
+    compileAll(input, { browser: true, lazyInterfaces: ["bad"] }),
+  ).rejects.toThrow(/Unknown lazy interface/);
+  const { files } = await compileAll(input, {
+    browser: true,
+    lazyInterfaces,
+    ts: true,
+    js: true,
+    dts: true,
+  });
+  const path = "test/fixtures/import-interface";
+  expect(files.get(path + ".ts")).toContain(
+    "import type { SimpleInterface, SimpleInterface$Client }",
+  );
+  expect(files.get(path + ".js")).not.toContain("simple-interface.js");
+  const signature =
+    "getCapability(type: typeof SimpleInterface): SimpleInterface$Client";
+  // The result struct and pipeline both expose the same typed getter.
+  expect(files.get(path + ".d.ts")!.split(signature)).toHaveLength(3);
+}, 20000);
+
+test("split output avoids separately generated schemas and shares common dependencies", async () => {
+  const path = "test/fixtures/lazy/";
+  const options = {
+    browser: true,
+    ts: true,
+    lazyInterfaces: ["First", "Second", "Factory_Nested"].map(
+      (name) => path + "api.ts#" + name,
+    ),
+  };
+  const { files } = await compileAll(request("lazy/api"), options);
+  const dir = path + "__capnp_lazy__/api/";
+  expect(files.has(path + "api.shared.ts")).toBe(false);
+  expect(files.get(dir + "shared.ts")).toContain('from "../../api.shared.js"');
+  expect(files.get(dir + "shared.ts")).toContain("export class Payload ");
+  for (const name of ["First", "Second"]) {
+    const fragment = files.get(dir + "interface-" + name + ".ts");
+    expect(fragment).toContain('import { Payload } from "./shared.js"');
+    expect(fragment).not.toContain("class Payload ");
+  }
+  const remapped = await compileAll(request("lazy/api", "lazy/api.shared"), {
+    ...options,
+    js: true,
+    dts: true,
+    roots: [path + "api.ts#Factory", path + "api.ts#Selection"],
+    moduleSpecifier(m) {
+      return m.kind === "schema"
+        ? "schema:/" + m.toPath.replace(/\.ts$/, ".js")
+        : "runtime:/" + m.fromPath + "/" + m.originalSpecifier;
+    },
+  });
+  const output = remapped.files;
+  expect(output.get(path + "api.shared.js")).toContain("class Options ");
+  expect(output.get(path + "api.js")).toContain(
+    '"schema:/' + dir + 'interface-First.js"',
+  );
+  expect(output.get(dir + "interface-First.js")).toContain(
+    '"schema:/' + dir + 'shared.js"',
+  );
+  expect(output.get(dir + "shared.ts")).toContain(
+    '"schema:/' + dir + 'interface-Second.js"',
+  );
+  expect(output.get(dir + "shared.ts")).toContain(
+    '"schema:/' + path + 'api.shared.js"',
+  );
+  expect(output.get(dir + "shared.ts")).toContain(
+    '"runtime:/' + dir + 'shared.ts/capnp-es"',
+  );
+  expect(output.get(dir + "shared.d.ts")).toContain(
+    "getService(type: typeof Factory_Nested)",
+  );
+  expect(output.get(dir + "shared.d.ts")).toContain(
+    "$getService(type: typeof First): First$Client",
+  );
+  expect(output.get(dir + "shared.d.ts")).toContain("get getService(): string");
+  expect(output.get(dir + "shared.js")).toMatch(
+    /\$getService\(type\) \{[^}]*testWhich\("service"/,
+  );
+  const ids = ["First", "Second"].map(
+    (name) =>
+      output
+        .get(dir + "interface-" + name + ".d.ts")!
+        .match(/readonly interfaceId = (\d+n)/)?.[1],
+  );
+  expect(ids.every(Boolean)).toBe(true);
+  expect(ids[0]).not.toEqual(ids[1]);
+}, 20000);
+
+test("a lazy interface in the same schema can be loaded by a route and pipelined", async () => {
+  const { files } = await compileAll(request("hash-factory"), {
+    browser: true,
+    js: true,
+    dts: true,
+    lazyInterfaces: ["test/fixtures/hash-factory.ts#Hash"],
+  });
+  const dir = await mkdtemp(join(tmpdir(), "capnp-lazy-"));
+  try {
+    // Both chunks import the same runtime, just as they would in a browser.
+    await build({
+      stdin: {
+        contents: `
+        export { TestRPC } from "./test/integration/rpc.utils";
+        export * from "capnp-es";
+        export * from "capnp-es/utils";
+      `,
+        resolveDir: process.cwd(),
+      },
+      bundle: true,
+      format: "esm",
+      platform: "browser",
+      external: ["node:worker_threads"],
+      outfile: join(dir, "runtime.mjs"),
+    });
+    const bundle = await rollup({
+      input: "entry",
+      external: ["capnp-es", "capnp-es/utils"],
+      plugins: [
+        {
+          name: "generated",
+          resolveId(id, from) {
+            if (id.startsWith(".") && from) return join(dirname(from), id);
+            return id;
+          },
+          load(id) {
+            if (id === "entry")
+              return 'export {TestRPC, Registry, Message} from "capnp-es"; export {HashFactory, HashFactory_NewSha1$Results} from "./hash-factory.js"; export const load = () => import("route");';
+            if (id === "route")
+              return 'export {Hash} from "./hash-factory.js";';
+            return files.get("test/fixtures/" + id);
+          },
+        },
+      ],
+    });
+    const { output } = await bundle.write({
+      dir,
+      format: "es",
+      entryFileNames: "entry.mjs",
+      chunkFileNames: "[name].mjs",
+      paths: () => "./runtime.mjs",
+    });
+    await bundle.close();
+    for (const chunk of output) {
+      if (chunk.type === "chunk" && !chunk.isDynamicEntry)
+        expect(chunk.code).not.toContain("Hash_Write");
+    }
+    expect(
+      output.some(
+        (c) =>
+          c.type === "chunk" &&
+          c.isDynamicEntry &&
+          c.code.includes("Hash_Write"),
+      ),
+    ).toBe(true);
+    const url = pathToFileURL(join(dir, "entry.mjs")).href;
+    const {
+      TestRPC,
+      Message,
+      Registry,
+      HashFactory,
+      HashFactory_NewSha1$Results,
+      load,
+    } = await import(/* @vite-ignore */ url);
+    const result = new Message().initRoot(HashFactory_NewSha1$Results);
+    expect(result.hashOrNull).toBeNull();
+    expect(() => result.hash).toThrow(/ensureRegistered/);
+    const transport = new TestRPC();
+    const client = transport.connect();
+    const server = await transport.accept();
+    try {
+      const { Hash } = await load();
+      const target = new Hash.Server({
+        write() {},
+        sum() {
+          return { hash: new Uint8Array([42]) };
+        },
+      });
+      server.initMain(HashFactory, {
+        newSha1() {
+          return { hash: target.client() };
+        },
+      });
+      Registry.interfaces.delete(Hash.Client.interfaceId);
+      const dispatch = { methods: Hash.Client.methods };
+      Registry.register(Hash.Client.interfaceId, dispatch);
+      const pending = client.bootstrap(HashFactory).newSha1();
+      expect(() => pending.getHash(HashFactory)).toThrow(/Expected Hash/);
+      expect(() => pending.getHash()).toThrow(/Expected Hash/);
+      const pipelined = pending.getHash(Hash);
+      expect(Registry.lookup(Hash.Client.interfaceId)).toBe(dispatch);
+      expect((await pipelined.sum()).hash.get(0)).toBe(42);
+      const resolved = await pending;
+      // Simulate a route reading a result before any client was registered.
+      Registry.interfaces.delete(Hash.Client.interfaceId);
+      expect(() => resolved.getHash(HashFactory)).toThrow(/Expected Hash/);
+      expect(() => resolved.getHash()).toThrow(/Expected Hash/);
+      expect(Registry.lookup(Hash.Client.interfaceId)).toBeUndefined();
+      const direct = resolved.getHash(Hash);
+      expect(direct).toBeInstanceOf(Hash.Client);
+      expect((await direct.sum()).hash.get(0)).toBe(42);
+      expect(resolved.hash.client).toBe(direct.client);
+      expect(resolved.hash).toBeInstanceOf(Hash.Client);
+      expect(resolved.hashOrNull).toBeInstanceOf(Hash.Client);
+      result.hash = pipelined;
+      expect(result.hash.client).toBe(pipelined.client);
+      Registry.interfaces.clear();
+      expect(() => result.hash).toThrow(/ensureRegistered/);
+      Registry.ensureRegistered(Hash.Client);
+      expect(result.hash.client).toBe(pipelined.client);
+      result.hashOrNull = null;
+      expect(result.hashOrNull).toBeNull();
+    } finally {
+      server.shutdown();
+      transport.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20000);

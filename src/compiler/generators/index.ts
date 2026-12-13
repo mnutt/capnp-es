@@ -3,7 +3,11 @@ import * as schema from "../../capnp/schema";
 import { format } from "../../util";
 import * as E from "../errors";
 import type { CompileAllOptions, ModuleSpecifierContext } from "../options";
-import { lookupNode, getFullClassName } from "../node-util";
+import {
+  lookupNode,
+  getFullClassName,
+  schemaDisplayNameToTsPath,
+} from "../node-util";
 import { generateEnumNode } from "./enum";
 import { generateInterfaceNode } from "./interface";
 import { generateStructNode } from "./struct";
@@ -77,6 +81,11 @@ export function generateNode(
     }
 
     case schema.Node.INTERFACE: {
+      // The client's static method table reads its bases during evaluation.
+      for (const base of node.interface.superclasses) {
+        if (ctx.localNodeIds.has(base.id))
+          generateNode(ctx, lookupNode(ctx, base));
+      }
       generateInterfaceNode(ctx, node);
       break;
     }
@@ -105,6 +114,7 @@ export class CodeGeneratorContext {
     ModuleSpecifierResolution
   >();
   files: CodeGeneratorFileContext[] = [];
+  readonly lazyInterfaceIds = new Set<bigint>();
 
   constructor(
     public readonly req: schema.CodeGeneratorRequest,
@@ -120,6 +130,22 @@ export class CodeGeneratorContext {
       } else {
         siblings.push(node);
       }
+    }
+    if (options.lazyInterfaces?.length) {
+      if (!options.browser)
+        throw new Error("--lazy-interface requires --browser");
+      const pending = new Set(options.lazyInterfaces);
+      for (const node of this.nodes) {
+        if (!node._isInterface) continue;
+        const path = schemaDisplayNameToTsPath(node.displayName.split(":")[0]);
+        if (pending.delete(`${path}#${getFullClassName(node)}`)) {
+          this.lazyInterfaceIds.add(node.id);
+        }
+      }
+      if (pending.size > 0)
+        throw new Error(
+          `Unknown lazy interface: ${[...pending].join(", ")} (expected generated.ts#Interface)`,
+        );
     }
     this.sourceInfo = req.sourceInfo.toArray();
     this.sourceInfoById = new Map(
@@ -149,6 +175,7 @@ export type ModuleSpecifierResolution =
   | {
       readonly kind: "schema";
       readonly toPath: string;
+      readonly schemaDisplayName: string;
     };
 
 export function moduleSpecifierResolutionKey(
@@ -182,6 +209,10 @@ export class CodeGeneratorFileContext {
   tsPath = "";
   codeParts: string[] = [];
   standardBrowser = false;
+
+  isLazyInterface(id: bigint) {
+    return this.standardBrowser && this.context.lazyInterfaceIds.has(id);
+  }
 
   get utils() {
     return this.standardBrowser ? "$utils" : "$.utils";

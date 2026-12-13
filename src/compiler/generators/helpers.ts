@@ -44,3 +44,13 @@ export function schemaIdProperties(
   const hex = id.toString(16);
   return `id: "${hex}", typeId: ${createBigInt(id)}, typeIdHex: "${hex}"`;
 }
+
+// Pipeline and resolved getters must reject the same invalid interface IDs,
+// including for JavaScript callers without TypeScript's literal ID checks.
+export function checkInterfaceArgument(
+  id: bigint,
+  name: string,
+  method: string,
+): string {
+  return `if (type?.Client?.interfaceId !== ${createBigInt(id)}) throw new TypeError("Expected ${name} for ${method}");`;
+}

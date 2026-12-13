@@ -1,4 +1,4 @@
-import type { CodeGeneratorFileContext } from ".";
+import type { CodeGeneratorContext, CodeGeneratorFileContext } from ".";
 import { TS_FILE_ID } from "../constants";
 import {
   getFullClassName,
@@ -78,6 +78,7 @@ export function generateNestedImports(ctx: CodeGeneratorFileContext): void {
   for (const imp of ctx.imports) {
     const { name } = imp;
     const importNode = lookupNode(ctx, imp);
+    const typeImports: string[] = [];
     const imports = getImportNodes(ctx, importNode)
       .flatMap((node) => {
         const fullClassName = getFullClassName(node);
@@ -89,6 +90,13 @@ export function generateNestedImports(ctx: CodeGeneratorFileContext): void {
           // target names are used in TypeScript interface clauses and should
           // not be emitted as runtime imports.
           const imports = [specifier(), specifier("$Client")];
+          if (
+            ctx.isLazyInterface(node.id) &&
+            !importedSuperclassIds.has(node.id)
+          ) {
+            typeImports.push(...imports);
+            return [];
+          }
           if (importedSuperclassIds.has(node.id)) {
             imports.push(`type ${specifier("$Server$Target")}`);
           }
@@ -99,12 +107,18 @@ export function generateNestedImports(ctx: CodeGeneratorFileContext): void {
       .sort()
       .join(", ");
 
-    if (imports.length === 0) {
+    if (imports.length === 0 && typeImports.length === 0) {
       continue;
     }
 
     const importPath = resolveSchemaImport(ctx, importNode.displayName, name);
-    ctx.codeParts.push(`import { ${imports} } from "${importPath}";`);
+    if (typeImports.length > 0) {
+      ctx.codeParts.push(
+        `import type { ${typeImports.sort().join(", ")} } from "${importPath}";`,
+      );
+    }
+    if (imports)
+      ctx.codeParts.push(`import { ${imports} } from "${importPath}";`);
   }
 }
 
@@ -127,19 +141,19 @@ function collectImportedSuperclassIds(
   return ids;
 }
 
-export function generatedImportPath(
-  fromTsPath: string,
-  toSchemaDisplayName: string,
+export function resolveGeneratedImport(
+  ctx: CodeGeneratorContext,
+  fromPath: string,
+  toPath: string,
+  schemaDisplayName: string,
 ): string {
-  const toJsPath = schemaDisplayNameToTsPath(toSchemaDisplayName).replace(
-    /\.ts$/,
-    ".js",
+  const path = relative(dirname(fromPath), toPath.replace(/\.ts$/, ".js"));
+  const originalSpecifier = path.startsWith("../") ? path : "./" + path;
+  const resolution = { kind: "schema" as const, toPath, schemaDisplayName };
+  return ctx.resolveModuleSpecifier(
+    { ...resolution, fromPath, originalSpecifier },
+    resolution,
   );
-  let importPath = relative(dirname(fromTsPath), toJsPath);
-  if (!importPath.startsWith(".")) {
-    importPath = `./${importPath}`;
-  }
-  return importPath;
 }
 
 /**
@@ -204,7 +218,10 @@ export function generateSpecializationImports(
         ? "/" + file.displayName
         : file.displayName,
     );
-    ctx.codeParts.unshift(`import { ${names} } from ${JSON.stringify(path)};`);
+    const typeOnly = ctx.isLazyInterface(id) ? " type" : "";
+    ctx.codeParts.unshift(
+      `import${typeOnly} { ${names} } from ${JSON.stringify(path)};`,
+    );
     available.add(id);
   }
 }
@@ -234,19 +251,11 @@ function resolveSchemaImport(
     );
   } else {
     const toPath = schemaDisplayNameToTsPath(displayName);
-    const originalSpecifier = generatedImportPath(ctx.tsPath, displayName);
-    importPath = ctx.context.resolveModuleSpecifier(
-      {
-        kind: "schema",
-        fromPath: ctx.tsPath,
-        toPath,
-        originalSpecifier,
-        schemaDisplayName: displayName,
-      },
-      {
-        kind: "schema",
-        toPath,
-      },
+    importPath = resolveGeneratedImport(
+      ctx.context,
+      ctx.tsPath,
+      toPath,
+      displayName,
     );
   }
 

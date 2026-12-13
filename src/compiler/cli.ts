@@ -19,8 +19,16 @@ import { existsSync } from "node:fs";
  */
 export async function cliMain(outFormat: "js" | "ts" | "dts") {
   try {
-    const { sources, options, outFormats, outDir, roots, browser, generateId } =
-      parseOptions(outFormat);
+    const {
+      sources,
+      options,
+      outFormats,
+      outDir,
+      roots,
+      lazyInterfaces,
+      browser,
+      generateId,
+    } = parseOptions(outFormat);
     let dataBuf: Buffer = await readStdin();
     if (dataBuf.length === 0) {
       if (generateId) {
@@ -31,6 +39,7 @@ export async function cliMain(outFormat: "js" | "ts" | "dts") {
     }
     const { files } = await compileAll(dataBuf, {
       browser,
+      lazyInterfaces,
       roots: roots.length > 0 ? roots : undefined,
       ts: outFormats.includes("ts"),
       js: outFormats.includes("js"),
@@ -57,6 +66,7 @@ export async function cliMain(outFormat: "js" | "ts" | "dts") {
  */
 function parseOptions(outFormat: string) {
   const roots: string[] = [];
+  const lazyInterfaces: string[] = [];
   let browser = false;
   const sources: string[] = [];
   const options: string[] = [];
@@ -71,6 +81,10 @@ function parseOptions(outFormat: string) {
     }
     if (arg === "--browser") {
       browser = true;
+    } else if (arg.startsWith("--lazy-interface=")) {
+      lazyInterfaces.push(arg.slice("--lazy-interface=".length));
+    } else if (arg === "--lazy-interface") {
+      throw new Error("Expected --lazy-interface=generated.ts#Interface");
     } else if (arg.startsWith("--root=")) {
       roots.push(arg.slice(7));
     } else if (arg === "--root") {
@@ -96,7 +110,16 @@ function parseOptions(outFormat: string) {
     }
   }
 
-  return { sources, options, outFormats, outDir, roots, browser, generateId };
+  return {
+    sources,
+    options,
+    outFormats,
+    outDir,
+    roots,
+    lazyInterfaces,
+    browser,
+    generateId,
+  };
 }
 
 async function execCapnpcGenerateId(): Promise<string> {
@@ -229,6 +252,8 @@ Compiles Cap'n Proto schema files and generates corresponding source code for ja
 Options:
     --browser
         Use tree-shakable helpers with the standard runtime.
+    --lazy-interface=<generated.ts>#<Interface>
+        With --browser, pass this interface to pipeline getters. Repeat for more interfaces.
     --root=<generated.ts>#<Export>
         Emit the selected export and its dependencies. Repeat for additional roots.
     -o<lang>[:<dir>], --output=<lang>[:<dir>]

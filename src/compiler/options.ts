@@ -28,6 +28,8 @@ export interface CompileAllOptions {
   readonly dts?: boolean;
   readonly tsconfig?: ts.CompilerOptions;
   readonly browser?: boolean;
+  /** Browser capability references supplied by the caller, e.g. "admin.ts#Admin". */
+  readonly lazyInterfaces?: readonly string[];
   /** Generated module and export names, e.g. "addressbook.ts#AddressBook". */
   readonly roots?: readonly string[];
   readonly traversalLimit?: number;

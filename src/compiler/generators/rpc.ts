@@ -11,7 +11,7 @@ import {
   lookupNode,
   lookupNodeSourceInfo,
 } from "../node-util";
-import { createBigInt, extractJSDocs } from "./helpers";
+import { checkInterfaceArgument, createBigInt, extractJSDocs } from "./helpers";
 import * as util from "../util";
 import * as E from "../errors";
 import { format } from "../../util";
@@ -229,7 +229,7 @@ export function generateClient(
   // Add client property
   members.push(`
     client: $.Client;
-    static readonly interfaceId: bigint = ${createBigInt(node.id)};
+    static readonly interfaceId${ctx.standardBrowser ? "" : ": bigint"} = ${createBigInt(node.id)};
     constructor(client: $.Client) {
       ${ctx.lazyRegistration ? `$.Registry.ensureRegistered(${clientName});` : ""}
       this.client = client;
@@ -270,12 +270,15 @@ export function generateClient(
     );
   }
 
+  // TypeScript can discard a leading purity comment after erasing a
+  // multiline tuple annotation. Anchor it inside the initializer instead.
+  const table = ctx.pureInitializer(`[
+      ${methodDefs.join(",\n")}
+    ]`);
   members.push(`
     static readonly ${ownMethodsName}: [
       ${methodDefTypes.join(",\n")}
-    ] = ${ctx.pureInitializer(`[
-      ${methodDefs.join(",\n")}
-    ]`)};
+    ] = ${ctx.standardBrowser ? `(${table})` : table};
     ${
       superclasses.length === 0
         ? ""
@@ -388,37 +391,23 @@ export function generateResultPromise(
       : struct.fields.toArray().sort(compareCodeOrder);
 
   const generatePromiseFieldMethod = (field: FieldView) => {
-    let jsType: string;
-    let isInterface = false;
-    let slot: FieldView["slot"];
-
-    if (field._isSlot) {
-      slot = field.slot;
-      const slotType = slot.type;
-      if (slotType.which() !== schema.Type.INTERFACE) {
-        // TODO: return a Promise<jsType> for non-interface slots
-        return;
-      }
-      isInterface = true;
-      jsType = getJsType(ctx, slotType, false);
-    } else if (field._isGroup) {
-      // TODO: how should groups be handled?
-      return;
-    } else {
+    if (field._isGroup) return;
+    if (!field._isSlot) {
       throw new Error(format(E.GEN_UNKNOWN_STRUCT_FIELD, field.which()));
     }
+    const { slot } = field;
+    if (slot.type.which() !== schema.Type.INTERFACE) return;
 
-    const promisedJsType = jsType;
-    if (isInterface) {
-      jsType = `${jsType}$Client`;
-    }
-
-    const { name } = field;
-    const properName = util.c2t(name);
-
+    const name = getJsType(ctx, slot.type, false);
+    const method = `get${util.c2t(field.name)}`;
+    const lazy = ctx.isLazyInterface(slot.type.interface.typeId);
+    const parameter = lazy ? `type: typeof ${name}` : "";
+    const client = lazy ? "type.Client" : `${name}$Client`;
+    const type = lazy ? "type" : name;
     members.push(`
-      get${properName}(): ${jsType} {
-        return new ${jsType}(this.pipeline.getPipeline(${promisedJsType}, ${slot.offset}).client());
+      ${method}(${parameter}): ${name}$Client {
+        ${lazy ? checkInterfaceArgument(slot.type.interface.typeId, name, method) : ""}
+        return new ${client}(this.pipeline.getPipeline(${type}, ${slot.offset}).client());
       }
     `);
   };

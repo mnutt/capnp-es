@@ -14,25 +14,7 @@ export function selectRoots(
   resolutions: ReadonlyMap<string, ModuleSpecifierResolution>,
 ) {
   if (roots.length === 0) throw new Error("Expected at least one schema root");
-  const options = {
-    noLib: true,
-    noResolve: true,
-    types: [],
-    target: ts.ScriptTarget.Latest,
-  };
-  const host = ts.createCompilerHost(options);
-  host.getSourceFile = (path) => {
-    const text = files.get(path);
-    return text === undefined
-      ? undefined
-      : ts.createSourceFile(
-          path,
-          text.slice(SOURCE_COMMENT.length),
-          options.target,
-          true,
-        );
-  };
-  const program = ts.createProgram([...files.keys()], options, host);
+  const program = generatedProgram(files);
   const checker = program.getTypeChecker();
   const modules = new Map<string, Map<string, ts.Statement[]>>();
   const kept = new Set<ts.Statement>();
@@ -150,7 +132,7 @@ export function selectRoots(
 
 // List initializers and registry calls must survive whenever their owner does.
 // Fail closed if the generator gains a new kind of top-level side effect.
-function owner(s: ts.Statement): string {
+export function owner(s: ts.Statement): string {
   if (
     ts.isClassDeclaration(s) ||
     ts.isInterfaceDeclaration(s) ||
@@ -170,4 +152,26 @@ function owner(s: ts.Statement): string {
       return expr.arguments[1].getText();
   }
   throw new Error(`Unsupported generated declaration: ${s.getText()}`);
+}
+
+export function generatedProgram(files: Map<string, string>) {
+  const options = {
+    noLib: true,
+    noResolve: true,
+    types: [],
+    target: ts.ScriptTarget.Latest,
+  };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = (path) => {
+    const text = files.get(path);
+    return text === undefined
+      ? undefined
+      : ts.createSourceFile(
+          path,
+          text.slice(SOURCE_COMMENT.length),
+          options.target,
+          true,
+        );
+  };
+  return ts.createProgram([...files.keys()], options, host);
 }
