@@ -248,6 +248,7 @@ export class RpcLevel2Restorer$Client {
   restore(): RpcLevel2Restorer_Restore$Results$Promise;
   restore(params: $.Init<RpcLevel2Restorer_Restore$Params>): RpcLevel2Restorer_Restore$Results$Promise;
   restore(paramsFunc: (params: RpcLevel2Restorer_Restore$Params) => void): RpcLevel2Restorer_Restore$Results$Promise;
+  restore(params?: $.Initializer<RpcLevel2Restorer_Restore$Params>): RpcLevel2Restorer_Restore$Results$Promise;
   restore(params?: $.Initializer<RpcLevel2Restorer_Restore$Params>): RpcLevel2Restorer_Restore$Results$Promise {
     const answer = this.client.call({
       method: RpcLevel2Restorer$Client.methods[0],
@@ -601,6 +602,7 @@ export class RpcLevel2PersistenceService$Client {
   save(): RpcLevel2PersistenceService_Save$Results$Promise;
   save(params: $.Init<RpcLevel2PersistenceService_Save$Params>): RpcLevel2PersistenceService_Save$Results$Promise;
   save(paramsFunc: (params: RpcLevel2PersistenceService_Save$Params) => void): RpcLevel2PersistenceService_Save$Results$Promise;
+  save(params?: $.Initializer<RpcLevel2PersistenceService_Save$Params>): RpcLevel2PersistenceService_Save$Results$Promise;
   save(params?: $.Initializer<RpcLevel2PersistenceService_Save$Params>): RpcLevel2PersistenceService_Save$Results$Promise {
     const answer = this.client.call({
       method: RpcLevel2PersistenceService$Client.methods[0],
@@ -616,6 +618,7 @@ export class RpcLevel2PersistenceService$Client {
   restore(): RpcLevel2PersistenceService_Restore$Results$Promise;
   restore(params: $.Init<RpcLevel2PersistenceService_Restore$Params>): RpcLevel2PersistenceService_Restore$Results$Promise;
   restore(paramsFunc: (params: RpcLevel2PersistenceService_Restore$Params) => void): RpcLevel2PersistenceService_Restore$Results$Promise;
+  restore(params?: $.Initializer<RpcLevel2PersistenceService_Restore$Params>): RpcLevel2PersistenceService_Restore$Results$Promise;
   restore(params?: $.Initializer<RpcLevel2PersistenceService_Restore$Params>): RpcLevel2PersistenceService_Restore$Results$Promise {
     const answer = this.client.call({
       method: RpcLevel2PersistenceService$Client.methods[1],

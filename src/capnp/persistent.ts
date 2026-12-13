@@ -131,6 +131,7 @@ export class Persistent$Client {
   save(): Persistent_SaveResults$Promise;
   save(params: $.Init<Persistent_SaveParams>): Persistent_SaveResults$Promise;
   save(paramsFunc: (params: Persistent_SaveParams) => void): Persistent_SaveResults$Promise;
+  save(params?: $.Initializer<Persistent_SaveParams>): Persistent_SaveResults$Promise;
   save(params?: $.Initializer<Persistent_SaveParams>): Persistent_SaveResults$Promise {
     const answer = this.client.call({
       method: Persistent$Client.methods[0],

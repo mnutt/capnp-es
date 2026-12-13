@@ -20,7 +20,7 @@ import {
   SingleSegmentArena,
   ArenaKind,
 } from "./arena";
-import { pack, unpack } from "./packing";
+import { packToView, unpack } from "./packing";
 import { Pointer, PointerType } from "./pointers/pointer";
 import type { Struct, StructCtor } from "./pointers/struct";
 import { Segment } from "./segment";
@@ -260,7 +260,7 @@ export function initMessage(
   let buf = src;
 
   if (packed) {
-    buf = unpack(copyToArrayBuffer(buf));
+    buf = unpack(buf);
   }
 
   if (singleSegment) {
@@ -313,7 +313,9 @@ export function getFramedSegments(
     throw new Error(MSG_INVALID_FRAME_HEADER);
   }
 
-  const segments = Array.from({ length: segmentCount }) as ArrayBuffer[];
+  // Validate the header before reserving the array; every entry is filled below.
+  // eslint-disable-next-line unicorn/no-new-array
+  const segments = new Array<ArrayBuffer>(segmentCount);
 
   for (let i = 0; i < segmentCount; i++) {
     const byteLength = dv.getUint32(4 + i * 4, true) * 8;
@@ -376,7 +378,8 @@ export function preallocateSegments(m: Message): void {
 
   // if (numSegments < 1) throw new Error(MSG_NO_SEGMENTS_IN_ARENA);
 
-  m._capnp.segments = Array.from({ length: numSegments }) as Segment[];
+  // eslint-disable-next-line unicorn/no-new-array
+  m._capnp.segments = new Array<Segment>(numSegments);
 
   for (let i = 0; i < numSegments; i++) {
     // Set up each segment so that they're fully allocated to the extents of the existing buffers.
@@ -567,7 +570,7 @@ export function toArrayBuffer(m: Message): ArrayBuffer {
 }
 
 export function toPackedArrayBuffer(m: Message): ArrayBuffer {
-  const streamFrame = pack(getStreamFrame(m));
+  const streamFrame = packToView(getStreamFrame(m));
 
   // Make sure the first segment is allocated.
 
@@ -575,11 +578,10 @@ export function toPackedArrayBuffer(m: Message): ArrayBuffer {
     m.getSegment(0);
   }
 
-  // NOTE: A copy operation can be avoided here if we capture the intermediate array and use that directly in the copy
-  // loop below, rather than have `pack()` copy it to an ArrayBuffer just to have to copy it again later. If the
-  // intermediate array can be avoided altogether that's even better!
+  // The packed views own temporary storage and are consumed synchronously here.
+  // Only the final output needs a buffer trimmed to its exact size.
   const segments = m._capnp.segments.map((s) =>
-    pack(s.buffer, 0, padToWord(s.byteLength)),
+    packToView(s.buffer, 0, padToWord(s.byteLength)),
   );
 
   const totalLength =
@@ -587,10 +589,10 @@ export function toPackedArrayBuffer(m: Message): ArrayBuffer {
   const out = new Uint8Array(new ArrayBuffer(totalLength));
   let o = streamFrame.byteLength;
 
-  out.set(new Uint8Array(streamFrame));
+  out.set(streamFrame);
 
   for (const s of segments) {
-    out.set(new Uint8Array(s), o);
+    out.set(s, o);
 
     o += s.byteLength;
   }

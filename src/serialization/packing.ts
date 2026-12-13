@@ -104,8 +104,25 @@ export function getTagByte(
  * @returns The length of the unpacked message in bytes.
  */
 
-export function getUnpackedByteLength(packed: ArrayBuffer): number {
-  const p = new Uint8Array(packed);
+export function getUnpackedByteLength(
+  packed: ArrayBuffer | ArrayBufferView,
+): number {
+  return getUnpackedLength(readPackedBytes(packed));
+}
+
+function readPackedBytes(packed: ArrayBuffer | ArrayBufferView): Uint8Array {
+  if (!ArrayBuffer.isView(packed)) return new Uint8Array(packed);
+  const bytes = new Uint8Array(
+    packed.buffer,
+    packed.byteOffset,
+    packed.byteLength,
+  );
+  // Ordinary input is only read synchronously. Snapshot shared storage so the
+  // sizing and decoding passes cannot observe different concurrent contents.
+  return packed.buffer instanceof ArrayBuffer ? bytes : new Uint8Array(bytes);
+}
+
+function getUnpackedLength(p: Uint8Array): number {
   let wordCount = 0;
   let lastTag = PackedTag.NONZERO_NONSPAN;
 
@@ -179,8 +196,7 @@ export function getZeroByteCount(
  * For stream-framed messages this is called once for the frame header and once again for each segment in the message.
  *
  * The returned array buffer is trimmed to the exact size of the packed message with a single copy operation at the end.
- * This should be decent on CPU time but does require quite a lot of memory (a normal array is filled up with each
- * packed byte until the packing is complete).
+ * A byte buffer bounds temporary storage to at most ten bytes per input word.
  *
  * @param unpacked The message to pack.
  * @param byteOffset Starting byte offset to read bytes from, defaults to 0.
@@ -193,138 +209,108 @@ export function pack(
   byteOffset = 0,
   byteLength?: number,
 ): ArrayBuffer {
+  const packed = packToView(unpacked, byteOffset, byteLength);
+  return packed.buffer.slice(0, packed.byteLength);
+}
+
+// Internal serialization can copy this view directly into the final frame,
+// avoiding a trimmed intermediate ArrayBuffer for each packed segment.
+export function packToView(
+  unpacked: ArrayBuffer,
+  byteOffset = 0,
+  byteLength?: number,
+): Uint8Array<ArrayBuffer> {
   if (unpacked.byteLength % 8 !== 0) {
     throw new Error(MSG_PACK_NOT_WORD_ALIGNED);
   }
 
   const src = new Uint8Array(unpacked, byteOffset, byteLength);
 
-  // TODO: Maybe we should do this with buffers? This costs more than 8x the final compressed size in temporary RAM.
-
-  const dst: number[] = [];
-
-  let lastTag = PackedTag.NONZERO_NONSPAN;
-
-  /** This is where we need to remember to write the SPAN tag (0xff). */
-
-  let spanWordCountOffset = 0;
-
-  /** How many words have been copied during the current range. */
-
-  let rangeWordCount = 0;
-
-  for (
-    let srcByteOffset = 0;
-    srcByteOffset < src.byteLength;
-    srcByteOffset += 8
-  ) {
-    /** Read in the entire word. Yes, this feels silly but it's fast! */
-
-    const a = src[srcByteOffset];
-    const b = src[srcByteOffset + 1];
-    const c = src[srcByteOffset + 2];
-    const d = src[srcByteOffset + 3];
-    const e = src[srcByteOffset + 4];
-    const f = src[srcByteOffset + 5];
-    const g = src[srcByteOffset + 6];
-    const h = src[srcByteOffset + 7];
-
+  // A word needs at most a tag, eight literals and a run count.
+  const maxPackedLength = Math.ceil(src.byteLength / 8) * 10;
+  // Reserve small messages in one allocation; grow larger ones so highly
+  // compressible inputs do not reserve a buffer proportional to input size.
+  let dst = new Uint8Array(src.byteLength <= 2048 ? maxPackedLength : 256);
+  const words = new DataView(src.buffer, src.byteOffset, src.byteLength);
+  let dstOffset = 0;
+  let srcOffset = 0;
+  while (srcOffset < src.byteLength) {
+    if (dstOffset + 10 > dst.byteLength)
+      dst = growPacked(dst, dstOffset + 10, maxPackedLength);
+    const a = src[srcOffset];
+    const b = src[srcOffset + 1];
+    const c = src[srcOffset + 2];
+    const d = src[srcOffset + 3];
+    const e = src[srcOffset + 4];
+    const f = src[srcOffset + 5];
+    const g = src[srcOffset + 6];
+    const h = src[srcOffset + 7];
     const tag = getTagByte(a, b, c, d, e, f, g, h);
+    dst[dstOffset++] = tag;
+    if (a !== 0) dst[dstOffset++] = a;
+    if (b !== 0) dst[dstOffset++] = b;
+    if (c !== 0) dst[dstOffset++] = c;
+    if (d !== 0) dst[dstOffset++] = d;
+    if (e !== 0) dst[dstOffset++] = e;
+    if (f !== 0) dst[dstOffset++] = f;
+    if (g !== 0) dst[dstOffset++] = g;
+    if (h !== 0) dst[dstOffset++] = h;
+    srcOffset += 8;
 
-    /** If this is true we'll skip the normal word write logic after the switch statement. */
-
-    let skipWriteWord = true;
-
-    switch (lastTag) {
-      case PackedTag.ZERO: {
-        // We're writing a range of words with all zeroes in them. See if we need to bail out of the fast path.
-
-        if (tag !== PackedTag.ZERO || rangeWordCount >= 0xff) {
-          // There's a bit in there or we got too many zeroes. Damn, we need to bail.
-
-          dst.push(rangeWordCount);
-          rangeWordCount = 0;
-
-          skipWriteWord = false;
-        } else {
-          // Kay, let's quickly inc this and go.
-
-          rangeWordCount++;
-        }
-
-        break;
+    if (tag === PackedTag.ZERO) {
+      const start = srcOffset;
+      const end = Math.min(src.byteLength, start + 255 * 8);
+      // Zero runs only need two word reads, without reclassifying every byte.
+      while (
+        srcOffset + 8 <= end &&
+        (words.getUint32(srcOffset, true) |
+          words.getUint32(srcOffset + 4, true)) ===
+          0
+      ) {
+        srcOffset += 8;
       }
-
-      case PackedTag.SPAN: {
-        // We're writing a span of nonzero words.
-
-        const zeroCount = getZeroByteCount(a, b, c, d, e, f, g, h);
-
-        // See if we need to bail now.
-
-        if (zeroCount >= PACK_SPAN_THRESHOLD || rangeWordCount >= 0xff) {
-          // Alright, time to get packing again. Write the number of words we skipped to the beginning of the span.
-
-          dst[spanWordCountOffset] = rangeWordCount;
-          rangeWordCount = 0;
-
-          // We have to write this word normally.
-
-          skipWriteWord = false;
-        } else {
-          // Just write this word verbatim.
-
-          dst.push(a, b, c, d, e, f, g, h);
-
-          rangeWordCount++;
-        }
-
-        break;
+      dst[dstOffset++] = (srcOffset - start) / 8;
+    } else if (tag === PackedTag.SPAN) {
+      const start = srcOffset;
+      const end = Math.min(src.byteLength, start + 255 * 8);
+      while (
+        srcOffset < end &&
+        getZeroByteCount(
+          src[srcOffset],
+          src[srcOffset + 1],
+          src[srcOffset + 2],
+          src[srcOffset + 3],
+          src[srcOffset + 4],
+          src[srcOffset + 5],
+          src[srcOffset + 6],
+          src[srcOffset + 7],
+        ) < PACK_SPAN_THRESHOLD
+      ) {
+        srcOffset += 8;
       }
-      default: {
-        // Didn't get a special tag last time, let's write this as normal.
-
-        skipWriteWord = false;
-
-        break;
+      dst[dstOffset++] = (srcOffset - start) / 8;
+      if (srcOffset !== start) {
+        if (dstOffset + srcOffset - start > dst.byteLength)
+          dst = growPacked(dst, dstOffset + srcOffset - start, maxPackedLength);
+        // Copy a literal run in bulk rather than writing each byte in JS.
+        dst.set(src.subarray(start, srcOffset), dstOffset);
+        dstOffset += srcOffset - start;
       }
-    }
-
-    // A goto is fast, idk why people keep hatin'.
-    if (skipWriteWord) {
-      continue;
-    }
-
-    dst.push(tag);
-    lastTag = tag;
-
-    if (a !== 0) dst.push(a);
-    if (b !== 0) dst.push(b);
-    if (c !== 0) dst.push(c);
-    if (d !== 0) dst.push(d);
-    if (e !== 0) dst.push(e);
-    if (f !== 0) dst.push(f);
-    if (g !== 0) dst.push(g);
-    if (h !== 0) dst.push(h);
-
-    // Record the span tag offset if needed, making sure to actually leave room for it.
-
-    if (tag === PackedTag.SPAN) {
-      spanWordCountOffset = dst.length;
-
-      dst.push(0);
     }
   }
+  return dst.subarray(0, dstOffset);
+}
 
-  // We're done. If we were writing a range let's finish it.
-
-  if (lastTag === PackedTag.ZERO) {
-    dst.push(rangeWordCount);
-  } else if (lastTag === PackedTag.SPAN) {
-    dst[spanWordCountOffset] = rangeWordCount;
-  }
-
-  return new Uint8Array(dst).buffer;
+function growPacked(
+  buffer: Uint8Array<ArrayBuffer>,
+  required: number,
+  maxLength: number,
+): Uint8Array<ArrayBuffer> {
+  const grown = new Uint8Array(
+    Math.min(maxLength, Math.max(required, buffer.byteLength * 2)),
+  );
+  grown.set(buffer);
+  return grown;
 }
 
 /**
@@ -337,11 +323,9 @@ export function pack(
  * @returns The unpacked message.
  */
 
-export function unpack(packed: ArrayBuffer): ArrayBuffer {
-  // We have no choice but to read the packed buffer one byte at a time.
-
-  const src = new Uint8Array(packed);
-  const dst = new Uint8Array(new ArrayBuffer(getUnpackedByteLength(packed)));
+export function unpack(packed: ArrayBuffer | ArrayBufferView): ArrayBuffer {
+  const src = readPackedBytes(packed);
+  const dst = new Uint8Array(new ArrayBuffer(getUnpackedLength(src)));
 
   /** The last tag byte that we've seen - it starts at a "neutral" value. */
 

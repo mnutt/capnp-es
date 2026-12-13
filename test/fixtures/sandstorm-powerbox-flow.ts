@@ -102,6 +102,7 @@ export class AppPersistent$Client {
   save(): AppPersistent_Save$Results$Promise;
   save(params: $.Init<AppPersistent_Save$Params>): AppPersistent_Save$Results$Promise;
   save(paramsFunc: (params: AppPersistent_Save$Params) => void): AppPersistent_Save$Results$Promise;
+  save(params?: $.Initializer<AppPersistent_Save$Params>): AppPersistent_Save$Results$Promise;
   save(params?: $.Initializer<AppPersistent_Save$Params>): AppPersistent_Save$Results$Promise {
     const answer = this.client.call({
       method: AppPersistent$Client.methods[0],
@@ -242,6 +243,7 @@ export class Node$Client {
   stat(): Node_Stat$Results$Promise;
   stat(params: $.Init<Node_Stat$Params>): Node_Stat$Results$Promise;
   stat(paramsFunc: (params: Node_Stat$Params) => void): Node_Stat$Results$Promise;
+  stat(params?: $.Initializer<Node_Stat$Params>): Node_Stat$Results$Promise;
   stat(params?: $.Initializer<Node_Stat$Params>): Node_Stat$Results$Promise {
     const answer = this.client.call({
       method: Node$Client.ownMethods[0],
@@ -592,6 +594,7 @@ export class AppHooks$Client {
   getViewInfo(): AppHooks_GetViewInfo$Results$Promise;
   getViewInfo(params: $.Init<AppHooks_GetViewInfo$Params>): AppHooks_GetViewInfo$Results$Promise;
   getViewInfo(paramsFunc: (params: AppHooks_GetViewInfo$Params) => void): AppHooks_GetViewInfo$Results$Promise;
+  getViewInfo(params?: $.Initializer<AppHooks_GetViewInfo$Params>): AppHooks_GetViewInfo$Results$Promise;
   getViewInfo(params?: $.Initializer<AppHooks_GetViewInfo$Params>): AppHooks_GetViewInfo$Results$Promise {
     const answer = this.client.call({
       method: AppHooks$Client.methods[0],
@@ -607,6 +610,7 @@ export class AppHooks$Client {
   restore(): AppHooks_Restore$Results$Promise;
   restore(params: $.Init<AppHooks_Restore$Params>): AppHooks_Restore$Results$Promise;
   restore(paramsFunc: (params: AppHooks_Restore$Params) => void): AppHooks_Restore$Results$Promise;
+  restore(params?: $.Initializer<AppHooks_Restore$Params>): AppHooks_Restore$Results$Promise;
   restore(params?: $.Initializer<AppHooks_Restore$Params>): AppHooks_Restore$Results$Promise {
     const answer = this.client.call({
       method: AppHooks$Client.methods[1],
@@ -622,6 +626,7 @@ export class AppHooks$Client {
   drop(): AppHooks_Drop$Results$Promise;
   drop(params: $.Init<AppHooks_Drop$Params>): AppHooks_Drop$Results$Promise;
   drop(paramsFunc: (params: AppHooks_Drop$Params) => void): AppHooks_Drop$Results$Promise;
+  drop(params?: $.Initializer<AppHooks_Drop$Params>): AppHooks_Drop$Results$Promise;
   drop(params?: $.Initializer<AppHooks_Drop$Params>): AppHooks_Drop$Results$Promise {
     const answer = this.client.call({
       method: AppHooks$Client.methods[2],
@@ -873,6 +878,7 @@ export class SessionContext$Client {
   fulfillRequest(): SessionContext_FulfillRequest$Results$Promise;
   fulfillRequest(params: $.Init<SessionContext_FulfillRequest$Params>): SessionContext_FulfillRequest$Results$Promise;
   fulfillRequest(paramsFunc: (params: SessionContext_FulfillRequest$Params) => void): SessionContext_FulfillRequest$Results$Promise;
+  fulfillRequest(params?: $.Initializer<SessionContext_FulfillRequest$Params>): SessionContext_FulfillRequest$Results$Promise;
   fulfillRequest(params?: $.Initializer<SessionContext_FulfillRequest$Params>): SessionContext_FulfillRequest$Results$Promise {
     const answer = this.client.call({
       method: SessionContext$Client.methods[0],
@@ -888,6 +894,7 @@ export class SessionContext$Client {
   claimRequest(): SessionContext_ClaimRequest$Results$Promise;
   claimRequest(params: $.Init<SessionContext_ClaimRequest$Params>): SessionContext_ClaimRequest$Results$Promise;
   claimRequest(paramsFunc: (params: SessionContext_ClaimRequest$Params) => void): SessionContext_ClaimRequest$Results$Promise;
+  claimRequest(params?: $.Initializer<SessionContext_ClaimRequest$Params>): SessionContext_ClaimRequest$Results$Promise;
   claimRequest(params?: $.Initializer<SessionContext_ClaimRequest$Params>): SessionContext_ClaimRequest$Results$Promise {
     const answer = this.client.call({
       method: SessionContext$Client.methods[1],
@@ -1046,6 +1053,7 @@ export class SandstormBridge$Client {
   getSessionContext(): SandstormBridge_GetSessionContext$Results$Promise;
   getSessionContext(params: $.Init<SandstormBridge_GetSessionContext$Params>): SandstormBridge_GetSessionContext$Results$Promise;
   getSessionContext(paramsFunc: (params: SandstormBridge_GetSessionContext$Params) => void): SandstormBridge_GetSessionContext$Results$Promise;
+  getSessionContext(params?: $.Initializer<SandstormBridge_GetSessionContext$Params>): SandstormBridge_GetSessionContext$Results$Promise;
   getSessionContext(params?: $.Initializer<SandstormBridge_GetSessionContext$Params>): SandstormBridge_GetSessionContext$Results$Promise {
     const answer = this.client.call({
       method: SandstormBridge$Client.methods[0],

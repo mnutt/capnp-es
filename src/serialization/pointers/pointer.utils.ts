@@ -29,7 +29,7 @@ import {
   INVARIANT_UNREACHABLE_CODE,
   PTR_OFFSET_OUT_OF_BOUNDS,
 } from "../../errors";
-import { Pointer, PointerType } from "./pointer";
+import { Pointer, PointerType, checkPointerOffset } from "./pointer";
 
 let readOnlyNullSegment: Segment | undefined;
 
@@ -422,6 +422,27 @@ function isCompositeList(p: Pointer): boolean {
   );
 }
 
+// Internal primitive-list access only needs a segment and an offset. Return
+// offsets for simple near locations; retain the general path for composite and
+// far pointers. Public getContent still returns an independent Pointer.
+export function getContentOffset(p: Pointer): number | Pointer {
+  const segment = p.segment;
+  const word = segment.getInt32(p.byteOffset);
+  const kind = word & POINTER_TYPE_MASK;
+  if (
+    p._capnp.compositeIndex === undefined &&
+    (kind === PointerType.STRUCT ||
+      (kind === PointerType.LIST &&
+        (segment.getUint32(p.byteOffset + 4) & LIST_SIZE_MASK) !==
+          ListElementSize.COMPOSITE))
+  ) {
+    const offset = p.byteOffset + 8 + (word >> 2) * 8;
+    checkPointerOffset(segment, offset);
+    return offset;
+  }
+  return getContent(p);
+}
+
 /**
  * Obtain the location of the pointer's content, following far pointers as needed.
  * If the pointer is a struct pointer and `compositeIndex` is set, it will be offset by a multiple of the struct's size.
@@ -435,6 +456,30 @@ export function getContent(
   p: Pointer,
   ignoreCompositeIndex?: boolean,
 ): Pointer {
+  // Decode ordinary in-segment pointers once. Keep the far-pointer path below
+  // for landing pads and cross-segment validation.
+  const segment = p.segment;
+  const word = segment.getInt32(p.byteOffset);
+  const kind = word & POINTER_TYPE_MASK;
+  if (kind === PointerType.STRUCT || kind === PointerType.LIST) {
+    const c = new Pointer(segment, p.byteOffset + 8 + (word >> 2) * 8);
+    if (
+      kind === PointerType.LIST &&
+      (segment.getUint32(p.byteOffset + 4) & LIST_SIZE_MASK) ===
+        ListElementSize.COMPOSITE
+    ) {
+      c.byteOffset += 8;
+    }
+    const index = p._capnp.compositeIndex;
+    if (!ignoreCompositeIndex && index !== undefined) {
+      const tagOffset = c.byteOffset - 8;
+      const stride =
+        (segment.getUint16(tagOffset + 4) + segment.getUint16(tagOffset + 6)) *
+        8;
+      c.byteOffset += index * stride;
+    }
+    return c;
+  }
   let c: Pointer;
 
   if (isDoubleFar(p)) {

@@ -19,6 +19,14 @@ import {
   initPointer,
 } from "../pointer.utils";
 
+const LIST_TARGET = Symbol("capnp.listTarget");
+
+// Only internal wire access uses the target. Public method calls and callbacks
+// still receive the indexable facade, including overridden methods.
+export function getListTarget<T>(list: List<T>): List<T> {
+  return list[LIST_TARGET] ?? list;
+}
+
 export interface _ListCtor {
   readonly compositeSize?: ObjectSize;
   readonly displayName: string;
@@ -54,13 +62,21 @@ export class List<T> extends Pointer implements Array<T> {
 
   [n: number]: T;
 
-  constructor(segment: Segment, byteOffset: number, depthLimit?: number) {
+  constructor(
+    segment: Segment,
+    byteOffset: number,
+    depthLimit?: number,
+    indexed = true,
+  ) {
     super(segment, byteOffset, depthLimit);
-    return new Proxy(this, List.#proxyHandler);
+    // Internal text access does not need an indexable facade. Public lists keep
+    // their existing bracket-access and receiver semantics.
+    return indexed ? new Proxy(this, List.#proxyHandler) : this;
   }
 
   static #proxyHandler: ProxyHandler<List<any>> = {
     get(target, prop, receiver) {
+      if (prop === LIST_TARGET) return target;
       const val = Reflect.get(target, prop, receiver);
       if (val !== undefined) {
         return val;
@@ -71,13 +87,20 @@ export class List<T> extends Pointer implements Array<T> {
     },
   };
 
+  get [LIST_TARGET](): List<T> {
+    return this;
+  }
+
   get length(): number {
-    return getTargetListLength(this);
+    return getTargetListLength(getListTarget(this));
   }
 
   toArray(): T[] {
     const { length } = this;
-    const res = Array.from({ length }) as T[];
+    // Filled below. Avoid Array.from's per-element initialization, and retain
+    // its empty result for an uninitialized Text (whose length is -1).
+    // eslint-disable-next-line unicorn/no-new-array
+    const res = new Array<T>(Math.max(0, length));
     for (let i = 0; i < length; i++) {
       res[i] = this.at(i);
     }

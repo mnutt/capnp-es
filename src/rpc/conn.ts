@@ -553,7 +553,10 @@ export class Conn {
       }
       default: {
         this.popAnswer(id);
-        this.sendReturnException(id, new Error(RPC_UNIMPLEMENTED));
+        this.sendReturnException(
+          id,
+          new RPCError(RPC_UNIMPLEMENTED, { code: "unimplemented" }),
+        );
         return;
       }
     }
@@ -561,7 +564,10 @@ export class Conn {
     const interfaceDef = Registry.lookup(mcall.interfaceId);
     if (!interfaceDef) {
       this.popAnswer(id);
-      this.sendReturnException(id, new Error(RPC_UNIMPLEMENTED));
+      this.sendReturnException(
+        id,
+        new RPCError(RPC_UNIMPLEMENTED, { code: "unimplemented" }),
+      );
       return;
     }
 
@@ -572,7 +578,10 @@ export class Conn {
     const method = methodTable[mcall.methodId];
     if (!method) {
       this.popAnswer(id);
-      this.sendReturnException(id, new Error(RPC_UNIMPLEMENTED));
+      this.sendReturnException(
+        id,
+        new RPCError(RPC_UNIMPLEMENTED, { code: "unimplemented" }),
+      );
       return;
     }
 
@@ -637,6 +646,9 @@ export class Conn {
   }
 
   populateMessageCapTable(payload: Payload): void {
+    // The generated getter initializes a missing composite list. A received
+    // frame has no spare capacity, so even an empty table can grow its buffer.
+    if (!payload._hasCapTable()) return;
     const msg = payload.segment.message;
     const ctab = payload.capTable;
     for (const desc of ctab) {
@@ -1011,6 +1023,7 @@ export class Conn {
 
   collectPayloadSenderHosted(payload: Payload): number[] {
     const out: number[] = [];
+    if (!payload._hasCapTable()) return out;
     for (const desc of payload.capTable) {
       if (desc.which() === CapDescriptor.SENDER_HOSTED) {
         out.push(desc.senderHosted);

@@ -10,7 +10,12 @@ import {
   getWordLength,
 } from "../object-size";
 import { Data } from "./data";
-import { List, type ListCtor, initList as _initList } from "./list/list";
+import {
+  List,
+  type ListCtor,
+  initList as _initList,
+  getListTarget,
+} from "./list/list";
 import { capabilityOrNull, type CapabilitySlot } from "../cap-table";
 import { _Pointer, _PointerCtor, Pointer, PointerCtor } from "./pointer";
 import {
@@ -32,9 +37,10 @@ import {
   validate,
   getReadOnlyNullPointer,
   getReadOnlyPointer,
+  trackPointerAllocation,
 } from "./pointer.utils";
-import { PointerType } from "./pointer";
-import { Text } from "./text";
+import { PointerType, checkPointer, checkPointerOffset } from "./pointer";
+import { Text, readText } from "./text";
 import {
   PTR_INIT_COMPOSITE_STRUCT,
   PTR_INVALID_UNION_ACCESS,
@@ -78,7 +84,7 @@ function checkReadDataBounds(
     return false;
   }
 
-  throwDataBounds(byteOffset, byteLength, s);
+  throwDataBounds(byteOffset, byteLength, s, dataByteLength);
   return false;
 }
 
@@ -97,7 +103,7 @@ function checkReadPointerBounds(index: number, s: Struct): boolean {
     return false;
   }
 
-  throwPointerBounds(index, s);
+  throwPointerBounds(index, s, pointerLength);
   return false;
 }
 
@@ -141,14 +147,63 @@ export function checkPointerBounds(index: number, s: Struct): void {
   throwPointerBounds(index, s);
 }
 
-function throwPointerBounds(index: number, s: Struct): void {
-  const { pointerLength } = getSize(s);
-
+function throwPointerBounds(
+  index: number,
+  s: Struct,
+  pointerLength = getSize(s).pointerLength,
+): void {
   if (index < 0 || index >= pointerLength) {
     throw new Error(
       format(PTR_STRUCT_POINTER_OUT_OF_BOUNDS, s, index, pointerLength),
     );
   }
+}
+
+// Resolve ordinary struct fields once. Composite elements share a tag word;
+// avoid constructing its location repeatedly for the bounds check and offset.
+// Keep the same traversal charges as checkPointerBounds + getPointerSection.
+function getPointerSectionAt(index: number, s: Struct): Pointer | undefined {
+  const segment = s.segment;
+  const word = segment.getInt32(s.byteOffset);
+  const high = segment.getUint32(s.byteOffset + 4);
+  const compositeIndex = s._capnp.compositeIndex;
+  const composite =
+    compositeIndex !== undefined &&
+    (word & 3) === PointerType.LIST &&
+    (high & 7) === ListElementSize.COMPOSITE;
+  if (
+    (compositeIndex === undefined && (word & 3) === PointerType.STRUCT) ||
+    composite
+  ) {
+    const contentOffset = s.byteOffset + 8 + (word >> 2) * 8;
+    let ps: Pointer | undefined;
+    let size = high;
+    if (composite) {
+      ps = new Pointer(segment, contentOffset);
+      size = segment.getUint32(contentOffset + 4);
+    }
+    const pointerLength = size >>> 16;
+    if (index < 0 || index >= pointerLength) {
+      if (index >= 0 && isReadOnly(s)) return undefined;
+      throw new Error(
+        format(PTR_STRUCT_POINTER_OUT_OF_BOUNDS, s, index, pointerLength),
+      );
+    }
+    if (ps) {
+      trackPointerAllocation(segment.message, ps);
+      trackPointerAllocation(segment.message, ps);
+      ps.byteOffset +=
+        8 + compositeIndex! * ((size & 0xffff) + pointerLength) * 8;
+    } else {
+      ps = new Pointer(segment, contentOffset);
+    }
+    ps.byteOffset += ((size & 0xffff) + index) * 8;
+    return ps;
+  }
+  if (!checkReadPointerBounds(index, s)) return undefined;
+  const ps = getPointerSection(s);
+  ps.byteOffset += index * 8;
+  return ps;
 }
 
 export function getInterfaceClientOrNullAt<T extends CapabilitySlot>(
@@ -286,16 +341,17 @@ export function getBit(
   const byteOffset = Math.floor(bitOffset / 8);
   const bitMask = 1 << (bitOffset % 8);
 
-  if (!checkReadDataBounds(byteOffset, 1, s)) {
+  const ds = getReadDataSection(byteOffset, 1, s);
+  if (ds === undefined) {
     if (defaultMask === undefined) {
       return false;
     }
     return (defaultMask.getUint8(0) & bitMask) !== 0;
   }
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
-  const ds = getDataSection(s);
-
-  const v = ds.segment.getUint8(ds.byteOffset + byteOffset);
+  const v = segment.getUint8(offset);
 
   if (defaultMask === undefined) {
     return (v & bitMask) !== 0;
@@ -310,7 +366,9 @@ export function getData(
   s: Struct,
   defaultValue?: Pointer,
 ): Data {
-  if (!checkReadPointerBounds(index, s)) {
+  const ps = getPointerSectionAt(index, s);
+
+  if (!ps) {
     const p = getNullPointer(s);
     const l = new Data(p.segment, p.byteOffset, p._capnp.depthLimit);
 
@@ -322,11 +380,8 @@ export function getData(
     return l;
   }
 
-  const ps = getPointerSection(s);
-
-  ps.byteOffset += index * 8;
-
-  const l = new Data(ps.segment, ps.byteOffset, s._capnp.depthLimit - 1);
+  const result = new Data(ps.segment, ps.byteOffset, s._capnp.depthLimit - 1);
+  const l = getListTarget(result);
 
   if (isNull(l)) {
     if (defaultValue && isReadOnly(s)) {
@@ -340,11 +395,76 @@ export function getData(
     }
   }
 
-  return l;
+  return result;
 }
 
 export function getDataSection(s: Struct): Pointer {
   return getContent(s);
+}
+
+// A near location is an offset in s.segment, avoiding a temporary Pointer and
+// its metadata. Far locations retain the general resolver and its validation.
+function getCheckedDataSection(
+  byteOffset: number,
+  byteLength: number,
+  s: Struct,
+): number | Pointer {
+  checkWrite(s);
+  return getReadDataSection(byteOffset, byteLength, s)!;
+}
+
+function getReadDataSection(
+  byteOffset: number,
+  byteLength: number,
+  s: Struct,
+): number | Pointer | undefined {
+  const segment = s.segment;
+  const word = segment.getInt32(s.byteOffset);
+  const high = segment.getUint32(s.byteOffset + 4);
+  const compositeIndex = s._capnp.compositeIndex;
+  const composite =
+    compositeIndex !== undefined &&
+    (word & 3) === PointerType.LIST &&
+    (high & 7) === ListElementSize.COMPOSITE;
+  if (
+    (compositeIndex === undefined && (word & 3) === PointerType.STRUCT) ||
+    composite
+  ) {
+    const contentOffset = s.byteOffset + 8 + (word >> 2) * 8;
+    let size = high;
+    if (composite) {
+      checkPointerOffset(segment, contentOffset);
+      size = segment.getUint32(contentOffset + 4);
+    }
+    const dataByteLength = (size & 0xffff) * 8;
+    if (
+      byteOffset < 0 ||
+      byteLength < 0 ||
+      byteOffset + byteLength > dataByteLength
+    ) {
+      if (byteOffset >= 0 && byteLength >= 0 && isReadOnly(s)) return undefined;
+      throw new Error(
+        format(
+          PTR_STRUCT_DATA_OUT_OF_BOUNDS,
+          s,
+          byteLength,
+          byteOffset,
+          dataByteLength,
+        ),
+      );
+    }
+    checkPointerOffset(segment, contentOffset);
+    if (composite) {
+      return (
+        contentOffset +
+        8 +
+        compositeIndex! * (dataByteLength + (size >>> 16) * 8)
+      );
+    }
+    return contentOffset;
+  }
+  if (!checkReadDataBounds(byteOffset, byteLength, s)) return undefined;
+  return getDataSection(s);
 }
 
 /**
@@ -360,7 +480,8 @@ export function getFloat32(
   s: Struct,
   defaultMask?: DataView,
 ): number {
-  if (!checkReadDataBounds(byteOffset, 4, s)) {
+  const ds = getReadDataSection(byteOffset, 4, s);
+  if (ds === undefined) {
     if (defaultMask === undefined) {
       return 0;
     }
@@ -368,15 +489,14 @@ export function getFloat32(
     return TMP_WORD.getFloat32(0, NATIVE_LITTLE_ENDIAN);
   }
 
-  const ds = getDataSection(s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask === undefined) {
-    return ds.segment.getFloat32(ds.byteOffset + byteOffset);
+    return segment.getFloat32(offset);
   }
 
-  const v =
-    ds.segment.getUint32(ds.byteOffset + byteOffset) ^
-    defaultMask.getUint32(0, true);
+  const v = segment.getUint32(offset) ^ defaultMask.getUint32(0, true);
   TMP_WORD.setUint32(0, v, NATIVE_LITTLE_ENDIAN);
   return TMP_WORD.getFloat32(0, NATIVE_LITTLE_ENDIAN);
 }
@@ -394,7 +514,8 @@ export function getFloat64(
   s: Struct,
   defaultMask?: DataView,
 ): number {
-  if (!checkReadDataBounds(byteOffset, 8, s)) {
+  const ds = getReadDataSection(byteOffset, 8, s);
+  if (ds === undefined) {
     if (defaultMask === undefined) {
       return 0;
     }
@@ -403,21 +524,18 @@ export function getFloat64(
     return TMP_WORD.getFloat64(0, NATIVE_LITTLE_ENDIAN);
   }
 
-  const ds = getDataSection(s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
-    const lo =
-      ds.segment.getUint32(ds.byteOffset + byteOffset) ^
-      defaultMask.getUint32(0, true);
-    const hi =
-      ds.segment.getUint32(ds.byteOffset + byteOffset + 4) ^
-      defaultMask.getUint32(4, true);
+    const lo = segment.getUint32(offset) ^ defaultMask.getUint32(0, true);
+    const hi = segment.getUint32(offset + 4) ^ defaultMask.getUint32(4, true);
     TMP_WORD.setUint32(0, lo, NATIVE_LITTLE_ENDIAN);
     TMP_WORD.setUint32(4, hi, NATIVE_LITTLE_ENDIAN);
     return TMP_WORD.getFloat64(0, NATIVE_LITTLE_ENDIAN);
   }
 
-  return ds.segment.getFloat64(ds.byteOffset + byteOffset);
+  return segment.getFloat64(offset);
 }
 
 /**
@@ -433,7 +551,8 @@ export function getInt16(
   s: Struct,
   defaultMask?: DataView,
 ): number {
-  if (!checkReadDataBounds(byteOffset, 2, s)) {
+  const ds = getReadDataSection(byteOffset, 2, s);
+  if (ds === undefined) {
     if (defaultMask === undefined) {
       return 0;
     }
@@ -441,15 +560,14 @@ export function getInt16(
     return TMP_WORD.getInt16(0, NATIVE_LITTLE_ENDIAN);
   }
 
-  const ds = getDataSection(s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask === undefined) {
-    return ds.segment.getInt16(ds.byteOffset + byteOffset);
+    return segment.getInt16(offset);
   }
 
-  const v =
-    ds.segment.getUint16(ds.byteOffset + byteOffset) ^
-    defaultMask.getUint16(0, true);
+  const v = segment.getUint16(offset) ^ defaultMask.getUint16(0, true);
   TMP_WORD.setUint16(0, v, NATIVE_LITTLE_ENDIAN);
   return TMP_WORD.getInt16(0, NATIVE_LITTLE_ENDIAN);
 }
@@ -467,7 +585,8 @@ export function getInt32(
   s: Struct,
   defaultMask?: DataView,
 ): number {
-  if (!checkReadDataBounds(byteOffset, 4, s)) {
+  const ds = getReadDataSection(byteOffset, 4, s);
+  if (ds === undefined) {
     if (defaultMask === undefined) {
       return 0;
     }
@@ -475,15 +594,14 @@ export function getInt32(
     return TMP_WORD.getInt32(0, NATIVE_LITTLE_ENDIAN);
   }
 
-  const ds = getDataSection(s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask === undefined) {
-    return ds.segment.getInt32(ds.byteOffset + byteOffset);
+    return segment.getInt32(offset);
   }
 
-  const v =
-    ds.segment.getUint32(ds.byteOffset + byteOffset) ^
-    defaultMask.getUint16(0, true);
+  const v = segment.getUint32(offset) ^ defaultMask.getUint16(0, true);
   TMP_WORD.setUint32(0, v, NATIVE_LITTLE_ENDIAN);
   return TMP_WORD.getInt32(0, NATIVE_LITTLE_ENDIAN);
 }
@@ -501,7 +619,8 @@ export function getInt64(
   s: Struct,
   defaultMask?: DataView,
 ): bigint {
-  if (!checkReadDataBounds(byteOffset, 8, s)) {
+  const ds = getReadDataSection(byteOffset, 8, s);
+  if (ds === undefined) {
     if (defaultMask === undefined) {
       return 0n;
     }
@@ -510,21 +629,18 @@ export function getInt64(
     return TMP_WORD.getBigInt64(0, true);
   }
 
-  const ds = getDataSection(s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
-    const lo =
-      ds.segment.getUint32(ds.byteOffset + byteOffset) ^
-      defaultMask.getUint32(0, true);
-    const hi =
-      ds.segment.getUint32(ds.byteOffset + byteOffset + 4) ^
-      defaultMask.getUint32(4, true);
+    const lo = segment.getUint32(offset) ^ defaultMask.getUint32(0, true);
+    const hi = segment.getUint32(offset + 4) ^ defaultMask.getUint32(4, true);
     TMP_WORD.setUint32(NATIVE_LITTLE_ENDIAN ? 0 : 4, lo, NATIVE_LITTLE_ENDIAN);
     TMP_WORD.setUint32(NATIVE_LITTLE_ENDIAN ? 4 : 0, hi, NATIVE_LITTLE_ENDIAN);
     return TMP_WORD.getBigInt64(0, NATIVE_LITTLE_ENDIAN);
   }
 
-  return ds.segment.getInt64(ds.byteOffset + byteOffset);
+  return segment.getInt64(offset);
 }
 
 /**
@@ -540,7 +656,8 @@ export function getInt8(
   s: Struct,
   defaultMask?: DataView,
 ): number {
-  if (!checkReadDataBounds(byteOffset, 1, s)) {
+  const ds = getReadDataSection(byteOffset, 1, s);
+  if (ds === undefined) {
     if (defaultMask === undefined) {
       return 0;
     }
@@ -548,14 +665,14 @@ export function getInt8(
     return TMP_WORD.getInt8(0);
   }
 
-  const ds = getDataSection(s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask === undefined) {
-    return ds.segment.getInt8(ds.byteOffset + byteOffset);
+    return segment.getInt8(offset);
   }
 
-  const v =
-    ds.segment.getUint8(ds.byteOffset + byteOffset) ^ defaultMask.getUint8(0);
+  const v = segment.getUint8(offset) ^ defaultMask.getUint8(0);
   TMP_WORD.setUint8(0, v);
   return TMP_WORD.getInt8(0);
 }
@@ -566,7 +683,9 @@ export function getList<T>(
   s: Struct,
   defaultValue?: Pointer,
 ): List<T> {
-  if (!checkReadPointerBounds(index, s)) {
+  const ps = getPointerSectionAt(index, s);
+
+  if (!ps) {
     const p = getNullPointer(s);
 
     if (defaultValue) {
@@ -577,11 +696,12 @@ export function getList<T>(
     return new ListClass(p.segment, p.byteOffset, p._capnp.depthLimit);
   }
 
-  const ps = getPointerSection(s);
-
-  ps.byteOffset += index * 8;
-
-  const l = new ListClass(ps.segment, ps.byteOffset, s._capnp.depthLimit - 1);
+  const result = new ListClass(
+    ps.segment,
+    ps.byteOffset,
+    s._capnp.depthLimit - 1,
+  );
+  const l = getListTarget(result);
 
   if (isNull(l)) {
     if (defaultValue && isReadOnly(s)) {
@@ -692,19 +812,19 @@ export function getList<T>(
     }
   }
 
-  return l;
+  return result;
 }
 
 export function getPointer(index: number, s: Struct): Pointer {
-  if (!checkReadPointerBounds(index, s)) {
+  const ps = getPointerSectionAt(index, s);
+
+  if (!ps) {
     return getNullPointer(s);
   }
 
-  const ps = getPointerSection(s);
-
-  ps.byteOffset += index * 8;
-
-  return new Pointer(ps.segment, ps.byteOffset, s._capnp.depthLimit - 1);
+  ps._capnp.depthLimit = s._capnp.depthLimit - 1;
+  checkPointer(ps.segment, ps.byteOffset, ps._capnp.depthLimit, ps);
+  return ps;
 }
 
 export function getPointerAs<T extends Pointer>(
@@ -712,14 +832,12 @@ export function getPointerAs<T extends Pointer>(
   PointerClass: PointerCtor<T>,
   s: Struct,
 ): T {
-  if (!checkReadPointerBounds(index, s)) {
+  const ps = getPointerSectionAt(index, s);
+
+  if (!ps) {
     const p = getNullPointer(s);
     return new PointerClass(p.segment, p.byteOffset, p._capnp.depthLimit);
   }
-
-  const ps = getPointerSection(s);
-
-  ps.byteOffset += index * 8;
 
   return new PointerClass(ps.segment, ps.byteOffset, s._capnp.depthLimit - 1);
 }
@@ -794,17 +912,17 @@ export function getText(
   s: Struct,
   defaultValue?: string,
 ): string {
-  const t = Text.fromPointer(getPointer(index, s));
+  const p = getPointer(index, s);
 
   // FIXME: This will perform an unnecessary string<>ArrayBuffer roundtrip.
-  if (isNull(t) && defaultValue) {
-    if (isReadOnly(s)) {
-      return defaultValue;
-    }
+  if (defaultValue && isNull(p)) {
+    if (isReadOnly(s)) return defaultValue;
+    const t = Text.fromPointer(p, false);
     t.set(0, defaultValue);
+    return t.get(0);
   }
 
-  return t.get(0);
+  return readText(p);
 }
 
 /**
@@ -820,20 +938,19 @@ export function getUint16(
   s: Struct,
   defaultMask?: DataView,
 ): number {
-  if (!checkReadDataBounds(byteOffset, 2, s)) {
+  const ds = getReadDataSection(byteOffset, 2, s);
+  if (ds === undefined) {
     return defaultMask === undefined ? 0 : defaultMask.getUint16(0, true);
   }
 
-  const ds = getDataSection(s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask === undefined) {
-    return ds.segment.getUint16(ds.byteOffset + byteOffset);
+    return segment.getUint16(offset);
   }
 
-  return (
-    ds.segment.getUint16(ds.byteOffset + byteOffset) ^
-    defaultMask.getUint16(0, true)
-  );
+  return segment.getUint16(offset) ^ defaultMask.getUint16(0, true);
 }
 
 /**
@@ -849,20 +966,19 @@ export function getUint32(
   s: Struct,
   defaultMask?: DataView,
 ): number {
-  if (!checkReadDataBounds(byteOffset, 4, s)) {
+  const ds = getReadDataSection(byteOffset, 4, s);
+  if (ds === undefined) {
     return defaultMask === undefined ? 0 : defaultMask.getUint32(0, true);
   }
 
-  const ds = getDataSection(s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask === undefined) {
-    return ds.segment.getUint32(ds.byteOffset + byteOffset);
+    return segment.getUint32(offset);
   }
 
-  return (
-    ds.segment.getUint32(ds.byteOffset + byteOffset) ^
-    defaultMask.getUint32(0, true)
-  );
+  return segment.getUint32(offset) ^ defaultMask.getUint32(0, true);
 }
 
 /**
@@ -878,7 +994,8 @@ export function getUint64(
   s: Struct,
   defaultMask?: DataView,
 ): bigint {
-  if (!checkReadDataBounds(byteOffset, 8, s)) {
+  const ds = getReadDataSection(byteOffset, 8, s);
+  if (ds === undefined) {
     if (defaultMask === undefined) {
       return 0n;
     }
@@ -887,21 +1004,18 @@ export function getUint64(
     return TMP_WORD.getBigUint64(0, true);
   }
 
-  const ds = getDataSection(s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
-    const lo =
-      ds.segment.getUint32(ds.byteOffset + byteOffset) ^
-      defaultMask.getUint32(0, true);
-    const hi =
-      ds.segment.getUint32(ds.byteOffset + byteOffset + 4) ^
-      defaultMask.getUint32(4, true);
+    const lo = segment.getUint32(offset) ^ defaultMask.getUint32(0, true);
+    const hi = segment.getUint32(offset + 4) ^ defaultMask.getUint32(4, true);
     TMP_WORD.setUint32(NATIVE_LITTLE_ENDIAN ? 0 : 4, lo, NATIVE_LITTLE_ENDIAN);
     TMP_WORD.setUint32(NATIVE_LITTLE_ENDIAN ? 4 : 0, hi, NATIVE_LITTLE_ENDIAN);
     return TMP_WORD.getBigUint64(0, NATIVE_LITTLE_ENDIAN);
   }
 
-  return ds.segment.getUint64(ds.byteOffset + byteOffset);
+  return segment.getUint64(offset);
 }
 
 /**
@@ -917,35 +1031,33 @@ export function getUint8(
   s: Struct,
   defaultMask?: DataView,
 ): number {
-  if (!checkReadDataBounds(byteOffset, 1, s)) {
+  const ds = getReadDataSection(byteOffset, 1, s);
+  if (ds === undefined) {
     return defaultMask === undefined ? 0 : defaultMask.getUint8(0);
   }
 
-  const ds = getDataSection(s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask === undefined) {
-    return ds.segment.getUint8(ds.byteOffset + byteOffset);
+    return segment.getUint8(offset);
   }
 
-  return (
-    ds.segment.getUint8(ds.byteOffset + byteOffset) ^ defaultMask.getUint8(0)
-  );
+  return segment.getUint8(offset) ^ defaultMask.getUint8(0);
 }
 
 export function initData(index: number, length: number, s: Struct): Data {
-  checkPointerBounds(index, s);
+  checkWrite(s);
+  const ps = getPointerSectionAt(index, s)!;
 
-  const ps = getPointerSection(s);
-
-  ps.byteOffset += index * 8;
-
-  const l = new Data(ps.segment, ps.byteOffset, s._capnp.depthLimit - 1);
+  const result = new Data(ps.segment, ps.byteOffset, s._capnp.depthLimit - 1);
+  const l = getListTarget(result);
 
   erase(l);
 
   _initList(ListElementSize.BYTE, length, l);
 
-  return l;
+  return result;
 }
 
 export function initList<T>(
@@ -954,19 +1066,21 @@ export function initList<T>(
   length: number,
   s: Struct,
 ): List<T> {
-  checkPointerBounds(index, s);
+  checkWrite(s);
+  const ps = getPointerSectionAt(index, s)!;
 
-  const ps = getPointerSection(s);
-
-  ps.byteOffset += index * 8;
-
-  const l = new ListClass(ps.segment, ps.byteOffset, s._capnp.depthLimit - 1);
+  const result = new ListClass(
+    ps.segment,
+    ps.byteOffset,
+    s._capnp.depthLimit - 1,
+  );
+  const l = getListTarget(result);
 
   erase(l);
 
   _initList(ListClass._capnp.size, length, l, ListClass._capnp.compositeSize);
 
-  return l;
+  return result;
 }
 
 /**
@@ -987,11 +1101,11 @@ export function setBit(
   const byteOffset = Math.floor(bitOffset / 8);
   const bitMask = 1 << (bitOffset % 8);
 
-  checkDataBounds(byteOffset, 1, s);
+  const ds = getCheckedDataSection(byteOffset, 1, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
-  const ds = getDataSection(s);
-
-  const b = ds.segment.getUint8(ds.byteOffset + byteOffset);
+  const b = segment.getUint8(offset);
 
   // If the default mask bit is set, that means `true` values are actually written as `0`.
 
@@ -999,10 +1113,7 @@ export function setBit(
     value = (defaultMask.getUint8(0) & bitMask) === 0 ? value : !value;
   }
 
-  ds.segment.setUint8(
-    ds.byteOffset + byteOffset,
-    value ? b | bitMask : b & ~bitMask,
-  );
+  segment.setUint8(offset, value ? b | bitMask : b & ~bitMask);
 }
 
 /**
@@ -1019,21 +1130,21 @@ export function setFloat32(
   s: Struct,
   defaultMask?: DataView,
 ): void {
-  checkDataBounds(byteOffset, 4, s);
-
-  const ds = getDataSection(s);
+  const ds = getCheckedDataSection(byteOffset, 4, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
     TMP_WORD.setFloat32(0, value, NATIVE_LITTLE_ENDIAN);
     const v =
       TMP_WORD.getUint32(0, NATIVE_LITTLE_ENDIAN) ^
       defaultMask.getUint32(0, true);
-    ds.segment.setUint32(ds.byteOffset + byteOffset, v);
+    segment.setUint32(offset, v);
 
     return;
   }
 
-  ds.segment.setFloat32(ds.byteOffset + byteOffset, value);
+  segment.setFloat32(offset, value);
 }
 
 /**
@@ -1050,9 +1161,9 @@ export function setFloat64(
   s: Struct,
   defaultMask?: DataView,
 ): void {
-  checkDataBounds(byteOffset, 8, s);
-
-  const ds = getDataSection(s);
+  const ds = getCheckedDataSection(byteOffset, 8, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
     TMP_WORD.setFloat64(0, value, NATIVE_LITTLE_ENDIAN);
@@ -1062,13 +1173,13 @@ export function setFloat64(
     const hi =
       TMP_WORD.getUint32(4, NATIVE_LITTLE_ENDIAN) ^
       defaultMask.getUint32(4, true);
-    ds.segment.setUint32(ds.byteOffset + byteOffset, lo);
-    ds.segment.setUint32(ds.byteOffset + byteOffset + 4, hi);
+    segment.setUint32(offset, lo);
+    segment.setUint32(offset + 4, hi);
 
     return;
   }
 
-  ds.segment.setFloat64(ds.byteOffset + byteOffset, value);
+  segment.setFloat64(offset, value);
 }
 
 /**
@@ -1085,21 +1196,21 @@ export function setInt16(
   s: Struct,
   defaultMask?: DataView,
 ): void {
-  checkDataBounds(byteOffset, 2, s);
-
-  const ds = getDataSection(s);
+  const ds = getCheckedDataSection(byteOffset, 2, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
     TMP_WORD.setInt16(0, value, NATIVE_LITTLE_ENDIAN);
     const v =
       TMP_WORD.getUint16(0, NATIVE_LITTLE_ENDIAN) ^
       defaultMask.getUint16(0, true);
-    ds.segment.setUint16(ds.byteOffset + byteOffset, v);
+    segment.setUint16(offset, v);
 
     return;
   }
 
-  ds.segment.setInt16(ds.byteOffset + byteOffset, value);
+  segment.setInt16(offset, value);
 }
 
 /**
@@ -1116,21 +1227,21 @@ export function setInt32(
   s: Struct,
   defaultMask?: DataView,
 ): void {
-  checkDataBounds(byteOffset, 4, s);
-
-  const ds = getDataSection(s);
+  const ds = getCheckedDataSection(byteOffset, 4, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
     TMP_WORD.setInt32(0, value, NATIVE_LITTLE_ENDIAN);
     const v =
       TMP_WORD.getUint32(0, NATIVE_LITTLE_ENDIAN) ^
       defaultMask.getUint32(0, true);
-    ds.segment.setUint32(ds.byteOffset + byteOffset, v);
+    segment.setUint32(offset, v);
 
     return;
   }
 
-  ds.segment.setInt32(ds.byteOffset + byteOffset, value);
+  segment.setInt32(offset, value);
 }
 
 /**
@@ -1147,9 +1258,9 @@ export function setInt64(
   s: Struct,
   defaultMask?: DataView,
 ): void {
-  checkDataBounds(byteOffset, 8, s);
-
-  const ds = getDataSection(s);
+  const ds = getCheckedDataSection(byteOffset, 8, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
     TMP_WORD.setBigInt64(0, value, NATIVE_LITTLE_ENDIAN);
@@ -1159,13 +1270,13 @@ export function setInt64(
     const hi =
       TMP_WORD.getUint32(NATIVE_LITTLE_ENDIAN ? 4 : 0, NATIVE_LITTLE_ENDIAN) ^
       defaultMask.getUint32(4, true);
-    ds.segment.setUint32(ds.byteOffset + byteOffset, lo);
-    ds.segment.setUint32(ds.byteOffset + byteOffset + 4, hi);
+    segment.setUint32(offset, lo);
+    segment.setUint32(offset + 4, hi);
 
     return;
   }
 
-  ds.segment.setInt64(ds.byteOffset + byteOffset, value);
+  segment.setInt64(offset, value);
 }
 
 /**
@@ -1182,23 +1293,23 @@ export function setInt8(
   s: Struct,
   defaultMask?: DataView,
 ): void {
-  checkDataBounds(byteOffset, 1, s);
-
-  const ds = getDataSection(s);
+  const ds = getCheckedDataSection(byteOffset, 1, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
     TMP_WORD.setInt8(0, value);
     const v = TMP_WORD.getUint8(0) ^ defaultMask.getUint8(0);
-    ds.segment.setUint8(ds.byteOffset + byteOffset, v);
+    segment.setUint8(offset, v);
 
     return;
   }
 
-  ds.segment.setInt8(ds.byteOffset + byteOffset, value);
+  segment.setInt8(offset, value);
 }
 
 export function setText(index: number, value: string, s: Struct): void {
-  Text.fromPointer(getPointer(index, s)).set(0, value);
+  Text.fromPointer(getPointer(index, s), false).set(0, value);
 }
 
 /**
@@ -1215,15 +1326,15 @@ export function setUint16(
   s: Struct,
   defaultMask?: DataView,
 ): void {
-  checkDataBounds(byteOffset, 2, s);
-
-  const ds = getDataSection(s);
+  const ds = getCheckedDataSection(byteOffset, 2, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
     value ^= defaultMask.getUint16(0, true);
   }
 
-  ds.segment.setUint16(ds.byteOffset + byteOffset, value);
+  segment.setUint16(offset, value);
 }
 
 /**
@@ -1240,15 +1351,15 @@ export function setUint32(
   s: Struct,
   defaultMask?: DataView,
 ): void {
-  checkDataBounds(byteOffset, 4, s);
-
-  const ds = getDataSection(s);
+  const ds = getCheckedDataSection(byteOffset, 4, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
     value ^= defaultMask.getUint32(0, true);
   }
 
-  ds.segment.setUint32(ds.byteOffset + byteOffset, value);
+  segment.setUint32(offset, value);
 }
 
 /**
@@ -1265,9 +1376,9 @@ export function setUint64(
   s: Struct,
   defaultMask?: DataView,
 ): void {
-  checkDataBounds(byteOffset, 8, s);
-
-  const ds = getDataSection(s);
+  const ds = getCheckedDataSection(byteOffset, 8, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
     TMP_WORD.setBigUint64(0, value, NATIVE_LITTLE_ENDIAN);
@@ -1277,13 +1388,13 @@ export function setUint64(
     const hi =
       TMP_WORD.getUint32(NATIVE_LITTLE_ENDIAN ? 4 : 0, NATIVE_LITTLE_ENDIAN) ^
       defaultMask.getUint32(4, true);
-    ds.segment.setUint32(ds.byteOffset + byteOffset, lo);
-    ds.segment.setUint32(ds.byteOffset + byteOffset + 4, hi);
+    segment.setUint32(offset, lo);
+    segment.setUint32(offset + 4, hi);
 
     return;
   }
 
-  ds.segment.setUint64(ds.byteOffset + byteOffset, value);
+  segment.setUint64(offset, value);
 }
 
 /**
@@ -1300,14 +1411,14 @@ export function setUint8(
   s: Struct,
   defaultMask?: DataView,
 ): void {
-  checkDataBounds(byteOffset, 1, s);
-
-  const ds = getDataSection(s);
+  const ds = getCheckedDataSection(byteOffset, 1, s);
+  const segment = typeof ds === "number" ? s.segment : ds.segment;
+  const offset = (typeof ds === "number" ? ds : ds.byteOffset) + byteOffset;
 
   if (defaultMask !== undefined) {
     value ^= defaultMask.getUint8(0);
   }
-  ds.segment.setUint8(ds.byteOffset + byteOffset, value);
+  segment.setUint8(offset, value);
 }
 
 export function testWhich(
@@ -1335,9 +1446,8 @@ function throwDataBounds(
   byteOffset: number,
   byteLength: number,
   s: Struct,
+  dataByteLength = getSize(s).dataByteLength,
 ): void {
-  const { dataByteLength } = getSize(s);
-
   if (
     byteOffset < 0 ||
     byteLength < 0 ||

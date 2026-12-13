@@ -42,6 +42,26 @@ Use `npx capnp-es --help` for full usage info.
 
 See [playground](./playground/) for examples and learn more about `.capnp` schema in [language docs](https://capnproto.org/language.html).
 
+### Browser generation
+
+Use `--browser` to let bundlers remove unused schema declarations and runtime
+helpers. Import the types you use by name. The compiler retains reflection
+metadata, ownership methods and RPC support. Optionally repeat `--root` to
+limit the generated files to specific exports and their dependencies.
+
+```sh
+npx capnp-es --browser -ots:generated \
+  --root='playground/addressbook.ts#AddressBook' playground/addressbook.capnp
+```
+
+With the standard runtime, `--browser` alone registers interfaces when a
+client or server is constructed. For dispatch by ID before construction,
+call `Registry.ensureRegistered(MyInterface.Client)` during startup.
+Explicit roots retain import-time registration. Specify each root using the
+generated TypeScript path before the output directory prefix.
+See [browser generation](./docs/browser-generation.md) for the compiler API,
+cross-file imports and bundle measurements.
+
 ### Reading Messages
 
 Here's a quick usage example:
@@ -168,6 +188,45 @@ try {
 ```
 
 `code` is one of `"failed"`, `"overloaded"`, `"disconnected"`, or `"unimplemented"`. Remote exceptions preserve the original reason, trace, and exception object when available.
+
+### Generic structs
+
+Bound schema types such as `Result(InstallationState)` generate concrete specialized
+classes. Their fields, initializers, and RPC parameter/result types preserve the
+binding: `result.value` is an `InstallationState` with real runtime accessors.
+Specialization also propagates through nested structs, groups, lists, and imported
+templates. Unbound parameters retain the existing `Pointer` API.
+
+Specialization happens at compile time. Each consuming module emits one class per
+binding combination and reuses it for repeated references. Classes keep the original
+schema ID and wire layout, and use the existing serialization runtime. Generated
+class names contain a deterministic suffix; prefer inferred types or indexed access
+on the containing generated type over naming those classes directly.
+
+This supports bound generic **structs**, not full specialization of generic RPC
+interfaces or implicit method type parameters. Static nested-type aliases still
+refer to the original declarations; use the specialized field accessors for bound
+nested values. Recursively expanding type arguments are limited to 1,024
+specializations per generated file and fail with a compiler diagnostic.
+
+The tradeoff is generated code size. Compare erased bindings, specialized structs,
+and equivalent concrete schemas, plus runtime reads, writes, and allocations with:
+
+```sh
+node scripts/bench-generics.mjs
+```
+
+The script reports raw and minified module sizes, gzip sizes, and runtime medians
+with sample ranges. Each operation runs in three fresh Node processes in shuffled
+order, with an identical-constructor control to expose measurement variability.
+The erased case models the previous untyped API. Size figures include all module
+exports and exclude the shared runtime; they are not tree-shaken
+application bundle sizes. Runtime measurements use bundled JavaScript and compare
+readers over equivalent message contents. The manual-wrapper baseline omits the struct
+validation performed by the typed getter. Allocation measurements include message
+allocation and garbage collection and can vary substantially between runs. Compare
+any apparent overhead with the control results. Recorded measurements are in
+[`test/bench/generics-results.json`](test/bench/generics-results.json).
 
 ## Status
 

@@ -27,5 +27,9 @@ export interface CompileAllOptions {
   readonly js?: boolean;
   readonly dts?: boolean;
   readonly tsconfig?: ts.CompilerOptions;
+  readonly browser?: boolean;
+  /** Generated module and export names, e.g. "addressbook.ts#AddressBook". */
+  readonly roots?: readonly string[];
+  readonly traversalLimit?: number;
   readonly moduleSpecifier?: ModuleSpecifierResolver;
 }

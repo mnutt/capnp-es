@@ -114,6 +114,7 @@ export class ReturnCapability$Client {
   get(): ReturnCapability_Get$Results$Promise;
   get(params: $.Init<ReturnCapability_Get$Params>): ReturnCapability_Get$Results$Promise;
   get(paramsFunc: (params: ReturnCapability_Get$Params) => void): ReturnCapability_Get$Results$Promise;
+  get(params?: $.Initializer<ReturnCapability_Get$Params>): ReturnCapability_Get$Results$Promise;
   get(params?: $.Initializer<ReturnCapability_Get$Params>): ReturnCapability_Get$Results$Promise {
     const answer = this.client.call({
       method: ReturnCapability$Client.methods[0],

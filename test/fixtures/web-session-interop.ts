@@ -70,6 +70,7 @@ export class UiSession$Client {
   ping(): UiSession_Ping$Results$Promise;
   ping(params: $.Init<UiSession_Ping$Params>): UiSession_Ping$Results$Promise;
   ping(paramsFunc: (params: UiSession_Ping$Params) => void): UiSession_Ping$Results$Promise;
+  ping(params?: $.Initializer<UiSession_Ping$Params>): UiSession_Ping$Results$Promise;
   ping(params?: $.Initializer<UiSession_Ping$Params>): UiSession_Ping$Results$Promise {
     const answer = this.client.call({
       method: UiSession$Client.methods[0],
@@ -278,6 +279,7 @@ export class ByteStream$Client {
   write(): ByteStream_Write$Results$Promise;
   write(params: $.Init<ByteStream_Write$Params>): ByteStream_Write$Results$Promise;
   write(paramsFunc: (params: ByteStream_Write$Params) => void): ByteStream_Write$Results$Promise;
+  write(params?: $.Initializer<ByteStream_Write$Params>): ByteStream_Write$Results$Promise;
   write(params?: $.Initializer<ByteStream_Write$Params>): ByteStream_Write$Results$Promise {
     const answer = this.client.call({
       method: ByteStream$Client.methods[0],
@@ -293,6 +295,7 @@ export class ByteStream$Client {
   done(): ByteStream_Done$Results$Promise;
   done(params: $.Init<ByteStream_Done$Params>): ByteStream_Done$Results$Promise;
   done(paramsFunc: (params: ByteStream_Done$Params) => void): ByteStream_Done$Results$Promise;
+  done(params?: $.Initializer<ByteStream_Done$Params>): ByteStream_Done$Results$Promise;
   done(params?: $.Initializer<ByteStream_Done$Params>): ByteStream_Done$Results$Promise {
     const answer = this.client.call({
       method: ByteStream$Client.methods[1],
@@ -768,6 +771,7 @@ export class WebSession$Client {
   get(): Response$Promise;
   get(params: $.Init<WebSession_Get$Params>): Response$Promise;
   get(paramsFunc: (params: WebSession_Get$Params) => void): Response$Promise;
+  get(params?: $.Initializer<WebSession_Get$Params>): Response$Promise;
   get(params?: $.Initializer<WebSession_Get$Params>): Response$Promise {
     const answer = this.client.call({
       method: WebSession$Client.ownMethods[0],

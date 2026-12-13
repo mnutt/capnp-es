@@ -111,6 +111,7 @@ export class SimpleInterface$Client {
   subtract(): SimpleInterface_Subtract$Results$Promise;
   subtract(params: $.Init<SimpleInterface_Subtract$Params>): SimpleInterface_Subtract$Results$Promise;
   subtract(paramsFunc: (params: SimpleInterface_Subtract$Params) => void): SimpleInterface_Subtract$Results$Promise;
+  subtract(params?: $.Initializer<SimpleInterface_Subtract$Params>): SimpleInterface_Subtract$Results$Promise;
   subtract(params?: $.Initializer<SimpleInterface_Subtract$Params>): SimpleInterface_Subtract$Results$Promise {
     const answer = this.client.call({
       method: SimpleInterface$Client.methods[0],

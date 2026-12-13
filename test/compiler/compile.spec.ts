@@ -31,7 +31,7 @@ test("compiler:compile fixture", async () => {
       const out = content.replace(/^\s+/gm, (match) =>
         " ".repeat(match.length / 2),
       );
-      writeFile(new URL(name, projectDir), out);
+      await writeFile(new URL(name, projectDir), out);
     }
   }
 });

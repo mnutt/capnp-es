@@ -9,7 +9,7 @@ import * as util from "../util";
 import type { CodeGeneratorFileContext } from ".";
 import { generateInterfaceClasses } from "./rpc";
 import { createNestedNodeProperty, createValue } from "./struct";
-import { createBigInt, extractJSDocs } from "./helpers";
+import { schemaIdProperties, extractJSDocs } from "./helpers";
 
 /**
  * Generates TypeScript class definition for a Cap'n Proto interface node.
@@ -28,12 +28,11 @@ export function generateInterfaceNode(
   node: schema.Node,
 ): void {
   const displayNamePrefix = getDisplayNamePrefix(node);
-  const fullClassName = getFullClassName(node);
+  const fullClassName = getFullClassName(node, ctx);
   const nestedNodes = node.nestedNodes
     .map((n) => lookupNode(ctx, n))
     .filter((n) => !n._isConst && !n._isAnnotation);
   const nodeId = node.id;
-  const nodeIdHex = nodeId.toString(16);
 
   // List of field indexes in code order
   const consts = ctx.nodes.filter((n) => n.scopeId === nodeId && n._isConst);
@@ -44,20 +43,18 @@ export function generateInterfaceNode(
   members.push(
     ...consts.map((node) => {
       const name = util.c2s(getDisplayNamePrefix(node));
-      const value = createValue(node.const.value);
+      const value = createValue(node.const.value, ctx);
       return `static readonly ${name} = ${value}`;
     }),
-    ...nestedNodes.map((node) => createNestedNodeProperty(node)),
+    ...nestedNodes.map((node) => createNestedNodeProperty(node, ctx)),
     `static readonly Client = ${fullClassName}$Client;
      static readonly Server = ${fullClassName}$Server;
-     static readonly _capnp = {
+     static readonly _capnp = ${ctx.pureInitializer(`{
         displayName: "${displayNamePrefix}",
-        id: "${nodeIdHex}",
-        typeId: ${createBigInt(nodeId)},
-        typeIdHex: "${nodeIdHex}",
+        ${schemaIdProperties(ctx, nodeId)},
         size: new $.ObjectSize(0, 0),
         methods: ${fullClassName}$Client.methods,
-      }
+      }`)};
     toString(): string { return "${fullClassName}_" + super.toString(); }`,
   );
 

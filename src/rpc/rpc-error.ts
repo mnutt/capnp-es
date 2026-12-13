@@ -2,7 +2,9 @@
 
 import { RPC_ERROR } from "../errors";
 import { Exception, type Exception_Type } from "../capnp/rpc";
-import { format } from "../util";
+
+// This fixed format ends in %s; avoid parsing it for every rejected RPC.
+const messagePrefix = RPC_ERROR.slice(0, -2);
 
 export type CapnpRpcErrorCode =
   | "failed"
@@ -61,24 +63,25 @@ export class CapnpRpcError extends Error {
   constructor(message: string, options?: CapnpRpcErrorOptions);
   constructor(
     exceptionOrMessage: Exception | string,
-    options: CapnpRpcErrorOptions = {},
+    options?: CapnpRpcErrorOptions,
   ) {
     if (typeof exceptionOrMessage === "string") {
-      const remoteReason = options.remoteReason ?? exceptionOrMessage;
-      super(format(RPC_ERROR, remoteReason), options);
+      const remoteReason = options?.remoteReason ?? exceptionOrMessage;
+      super(messagePrefix + remoteReason, options);
       this.name = "CapnpRpcError";
-      this.code = options.code ?? "failed";
+      this.code = options?.code ?? "failed";
       this.remoteReason = remoteReason;
-      this.remoteTrace = options.remoteTrace;
-      this.exception = options.exception;
+      this.remoteTrace = options?.remoteTrace;
+      this.exception = options?.exception;
       return;
     }
 
     const exception = exceptionOrMessage;
-    super(format(RPC_ERROR, exception.reason), options);
+    const remoteReason = exception.reason;
+    super(messagePrefix + remoteReason, options);
     this.name = "CapnpRpcError";
     this.code = exceptionTypeToCode(exception.type);
-    this.remoteReason = exception.reason;
+    this.remoteReason = remoteReason;
     this.remoteTrace = exception.trace || undefined;
     this.exception = exception;
   }

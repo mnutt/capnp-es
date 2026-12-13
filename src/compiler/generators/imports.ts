@@ -54,6 +54,15 @@ export function generateCapnpImport(ctx: CodeGeneratorFileContext): void {
   );
 
   ctx.codeParts.push(`import * as $ from '${importPath}';`);
+  if (ctx.context.options.browser && !importAnnotation) {
+    ctx.standardBrowser = true;
+    const originalSpecifier = "capnp-es/utils";
+    const utilsPath = ctx.context.resolveModuleSpecifier(
+      { kind: "runtime", fromPath: ctx.tsPath, originalSpecifier },
+      { kind: "runtime", originalSpecifier },
+    );
+    ctx.codeParts.push(`import * as $utils from ${JSON.stringify(utilsPath)};`);
+  }
 }
 
 /**
@@ -72,17 +81,20 @@ export function generateNestedImports(ctx: CodeGeneratorFileContext): void {
     const imports = getImportNodes(ctx, importNode)
       .flatMap((node) => {
         const fullClassName = getFullClassName(node);
+        const localName = getFullClassName(node, ctx);
+        const specifier = (suffix = "") =>
+          importSpecifier(fullClassName + suffix, localName + suffix);
         if (node._isInterface) {
           // The client is required for imported interfaces. Superclass server
           // target names are used in TypeScript interface clauses and should
           // not be emitted as runtime imports.
-          const imports = [fullClassName, `${fullClassName}$Client`];
+          const imports = [specifier(), specifier("$Client")];
           if (importedSuperclassIds.has(node.id)) {
-            imports.push(`type ${fullClassName}$Server$Target`);
+            imports.push(`type ${specifier("$Server$Target")}`);
           }
           return imports;
         }
-        return fullClassName;
+        return specifier();
       })
       .sort()
       .join(", ");
@@ -91,41 +103,7 @@ export function generateNestedImports(ctx: CodeGeneratorFileContext): void {
       continue;
     }
 
-    let importPath: string;
-    if (name.startsWith("/capnp/")) {
-      const originalSpecifier = `capnp-es/capnp/${name.slice(7).replace(/\.capnp$/, "")}`;
-      importPath = ctx.context.resolveModuleSpecifier(
-        {
-          kind: "runtime",
-          fromPath: ctx.tsPath,
-          originalSpecifier,
-        },
-        {
-          kind: "runtime",
-          originalSpecifier,
-        },
-      );
-    } else {
-      const toPath = schemaDisplayNameToTsPath(importNode.displayName);
-      const originalSpecifier = generatedImportPath(
-        ctx.tsPath,
-        importNode.displayName,
-      );
-      importPath = ctx.context.resolveModuleSpecifier(
-        {
-          kind: "schema",
-          fromPath: ctx.tsPath,
-          toPath,
-          originalSpecifier,
-          schemaDisplayName: importNode.displayName,
-        },
-        {
-          kind: "schema",
-          toPath,
-        },
-      );
-    }
-
+    const importPath = resolveSchemaImport(ctx, importNode.displayName, name);
     ctx.codeParts.push(`import { ${imports} } from "${importPath}";`);
   }
 }
@@ -194,4 +172,83 @@ export function getImportNodes(
   return nodes.concat(
     nodes.flatMap((node) => getImportNodes(ctx, node, visitedIds)),
   );
+}
+
+/** Specializing an imported template can expose types from its own imports. */
+export function generateSpecializationImports(
+  ctx: CodeGeneratorFileContext,
+): void {
+  if (ctx.specializations.size === 0) return;
+  const available = new Set(ctx.localNodeIds);
+  for (const imp of ctx.imports) {
+    for (const node of getImportNodes(ctx, lookupNode(ctx, imp)))
+      available.add(node.id);
+  }
+  for (const id of ctx.referencedTypes) {
+    if (available.has(id)) continue;
+    const node = lookupNode(ctx, id);
+    let file = node;
+    while (!file._isFile && file.scopeId !== 0n)
+      file = lookupNode(ctx, file.scopeId);
+    if (!file._isFile)
+      throw new Error(`Cannot find defining file for ${node.displayName}`);
+    const name = getFullClassName(node);
+    const localName = getFullClassName(node, ctx);
+    const names = node._isInterface
+      ? `${importSpecifier(name, localName)}, ${importSpecifier(name + "$Client", localName + "$Client")}`
+      : importSpecifier(name, localName);
+    const path = resolveSchemaImport(
+      ctx,
+      file.displayName,
+      file.displayName.startsWith("capnp/")
+        ? "/" + file.displayName
+        : file.displayName,
+    );
+    ctx.codeParts.unshift(`import { ${names} } from ${JSON.stringify(path)};`);
+    available.add(id);
+  }
+}
+
+function importSpecifier(exported: string, local: string): string {
+  return exported === local ? exported : `${exported} as ${local}`;
+}
+
+function resolveSchemaImport(
+  ctx: CodeGeneratorFileContext,
+  displayName: string,
+  name: string,
+): string {
+  let importPath: string;
+  if (name.startsWith("/capnp/")) {
+    const originalSpecifier = `capnp-es/capnp/${name.slice(7).replace(/\.capnp$/, "")}`;
+    importPath = ctx.context.resolveModuleSpecifier(
+      {
+        kind: "runtime",
+        fromPath: ctx.tsPath,
+        originalSpecifier,
+      },
+      {
+        kind: "runtime",
+        originalSpecifier,
+      },
+    );
+  } else {
+    const toPath = schemaDisplayNameToTsPath(displayName);
+    const originalSpecifier = generatedImportPath(ctx.tsPath, displayName);
+    importPath = ctx.context.resolveModuleSpecifier(
+      {
+        kind: "schema",
+        fromPath: ctx.tsPath,
+        toPath,
+        originalSpecifier,
+        schemaDisplayName: displayName,
+      },
+      {
+        kind: "schema",
+        toPath,
+      },
+    );
+  }
+
+  return importPath;
 }

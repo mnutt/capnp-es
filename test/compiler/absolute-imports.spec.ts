@@ -88,3 +88,26 @@ test("compiler supports custom generated module specifiers", async () => {
     schemaDisplayName: "sandstorm/base.capnp",
   });
 });
+
+test("browser roots follow remapped schema and helper imports", async () => {
+  const { files } = await compileAll(await compileAbsoluteImportFixtures(), {
+    ts: true,
+    js: true,
+    dts: true,
+    browser: true,
+    roots: ["sandstorm/leaf.ts#LeafConfig"],
+    moduleSpecifier(specifier) {
+      return specifier.kind === "runtime"
+        ? `/vendor/${specifier.originalSpecifier}.js`
+        : `capnp:/${specifier.toPath.replace(/\.ts$/, ".js")}`;
+    },
+  });
+  const leaf = files.get("sandstorm/leaf.js");
+  t.ok(leaf);
+  t.include(leaf, 'from "/vendor/capnp-es/utils.js"');
+  t.include(leaf, 'from "capnp:/sandstorm/base.js"');
+  const base = files.get("sandstorm/base.ts");
+  t.ok(base);
+  t.include(base, "class BackendConfig");
+  t.notInclude(base, "class BackendApi");
+});

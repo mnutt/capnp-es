@@ -1,8 +1,8 @@
 // Based on https://github.com/jdiaz5513/capnp-ts (MIT - Julián Díaz)
 
 import { ListElementSize } from "../list-element-size";
-import { List } from "./list/list";
-import { validate, getContent } from "./pointer.utils";
+import { List, getListTarget } from "./list/list";
+import { validate, getContentOffset } from "./pointer.utils";
 import { Pointer, PointerType } from "./pointer";
 import { PTR_WRITE_CONST_LIST } from "../../errors";
 
@@ -38,7 +38,10 @@ export class Data extends List<number> {
       throw new Error(PTR_WRITE_CONST_LIST);
     }
 
-    const c = getContent(this);
+    const target = getListTarget(this);
+    const c = getContentOffset(target);
+    const segment = typeof c === "number" ? target.segment : c.segment;
+    const contentOffset = typeof c === "number" ? c : c.byteOffset;
 
     const dstLength = this.length;
     const srcLength = src.byteLength;
@@ -52,7 +55,7 @@ export class Data extends List<number> {
             Math.min(dstLength, srcLength),
           );
 
-    const o = new Uint8Array(c.segment.buffer, c.byteOffset, this.length);
+    const o = new Uint8Array(segment.buffer, contentOffset, this.length);
 
     o.set(i);
 
@@ -68,8 +71,11 @@ export class Data extends List<number> {
    * @returns The byte value.
    */
   get(byteOffset: number): number {
-    const c = getContent(this);
-    return c.segment.getUint8(c.byteOffset + byteOffset);
+    const target = getListTarget(this);
+    const c = getContentOffset(target);
+    const segment = typeof c === "number" ? target.segment : c.segment;
+    const contentOffset = typeof c === "number" ? c : c.byteOffset;
+    return segment.getUint8(contentOffset + byteOffset);
   }
 
   /**
@@ -80,8 +86,11 @@ export class Data extends List<number> {
    */
 
   set(byteOffset: number, value: number): void {
-    const c = getContent(this);
-    c.segment.setUint8(c.byteOffset + byteOffset, value);
+    const target = getListTarget(this);
+    const c = getContentOffset(target);
+    const segment = typeof c === "number" ? target.segment : c.segment;
+    const contentOffset = typeof c === "number" ? c : c.byteOffset;
+    segment.setUint8(contentOffset + byteOffset, value);
   }
 
   /**
@@ -93,8 +102,11 @@ export class Data extends List<number> {
    */
 
   toArrayBuffer(): ArrayBuffer {
-    const c = getContent(this);
-    return c.segment.buffer.slice(c.byteOffset, c.byteOffset + this.length);
+    const target = getListTarget(this);
+    const c = getContentOffset(target);
+    const segment = typeof c === "number" ? target.segment : c.segment;
+    const contentOffset = typeof c === "number" ? c : c.byteOffset;
+    return segment.buffer.slice(contentOffset, contentOffset + this.length);
   }
 
   /**
@@ -119,8 +131,11 @@ export class Data extends List<number> {
    */
 
   toDataView(): DataView {
-    const c = getContent(this);
-    return new DataView(c.segment.buffer, c.byteOffset, this.length);
+    const target = getListTarget(this);
+    const c = getContentOffset(target);
+    const segment = typeof c === "number" ? target.segment : c.segment;
+    const contentOffset = typeof c === "number" ? c : c.byteOffset;
+    return new DataView(segment.buffer, contentOffset, this.length);
   }
 
   [Symbol.toStringTag](): string {
@@ -137,7 +152,10 @@ export class Data extends List<number> {
    */
 
   toUint8Array(): Uint8Array {
-    const c = getContent(this);
-    return new Uint8Array(c.segment.buffer, c.byteOffset, this.length);
+    const target = getListTarget(this);
+    const c = getContentOffset(target);
+    const segment = typeof c === "number" ? target.segment : c.segment;
+    const contentOffset = typeof c === "number" ? c : c.byteOffset;
+    return new Uint8Array(segment.buffer, contentOffset, this.length);
   }
 }

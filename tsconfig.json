@@ -10,6 +10,7 @@
     "allowImportingTsExtensions": true,
     "paths": {
       "capnp-es": ["./src/index.ts"],
+      "capnp-es/utils": ["./src/utils.ts"],
       "capnp-es/compiler": ["./src/compiler/index.ts"],
       "capnp-es/node": ["./src/node/index.ts"],
       "capnp-es/capnp/*": ["./src/capnp/*.ts"],
@@ -18,5 +19,9 @@
     }
   },
   "include": ["src", "test", "playground"],
-  "exclude": ["**/*.d.ts", "test/interop/cpp/build/**"]
+  "exclude": [
+    "**/*.d.ts",
+    "test/interop/cpp/build/**",
+    "test/bench/cpp/build/**"
+  ]
 }

@@ -99,6 +99,7 @@ export class HashFactory$Client {
   newSha1(): HashFactory_NewSha1$Results$Promise;
   newSha1(params: $.Init<HashFactory_NewSha1$Params>): HashFactory_NewSha1$Results$Promise;
   newSha1(paramsFunc: (params: HashFactory_NewSha1$Params) => void): HashFactory_NewSha1$Results$Promise;
+  newSha1(params?: $.Initializer<HashFactory_NewSha1$Params>): HashFactory_NewSha1$Results$Promise;
   newSha1(params?: $.Initializer<HashFactory_NewSha1$Params>): HashFactory_NewSha1$Results$Promise {
     const answer = this.client.call({
       method: HashFactory$Client.methods[0],
@@ -339,6 +340,7 @@ export class Hash$Client {
   write(): Hash_Write$Results$Promise;
   write(params: $.Init<Hash_Write$Params>): Hash_Write$Results$Promise;
   write(paramsFunc: (params: Hash_Write$Params) => void): Hash_Write$Results$Promise;
+  write(params?: $.Initializer<Hash_Write$Params>): Hash_Write$Results$Promise;
   write(params?: $.Initializer<Hash_Write$Params>): Hash_Write$Results$Promise {
     const answer = this.client.call({
       method: Hash$Client.methods[0],
@@ -354,6 +356,7 @@ export class Hash$Client {
   sum(): Hash_Sum$Results$Promise;
   sum(params: $.Init<Hash_Sum$Params>): Hash_Sum$Results$Promise;
   sum(paramsFunc: (params: Hash_Sum$Params) => void): Hash_Sum$Results$Promise;
+  sum(params?: $.Initializer<Hash_Sum$Params>): Hash_Sum$Results$Promise;
   sum(params?: $.Initializer<Hash_Sum$Params>): Hash_Sum$Results$Promise {
     const answer = this.client.call({
       method: Hash$Client.methods[1],

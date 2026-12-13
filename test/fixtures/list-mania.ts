@@ -693,6 +693,7 @@ export class ListManiaInterface$Client {
   getListMania(): ListManiaInterface_GetListMania$Results$Promise;
   getListMania(params: $.Init<ListManiaInterface_GetListMania$Params>): ListManiaInterface_GetListMania$Results$Promise;
   getListMania(paramsFunc: (params: ListManiaInterface_GetListMania$Params) => void): ListManiaInterface_GetListMania$Results$Promise;
+  getListMania(params?: $.Initializer<ListManiaInterface_GetListMania$Params>): ListManiaInterface_GetListMania$Results$Promise;
   getListMania(params?: $.Initializer<ListManiaInterface_GetListMania$Params>): ListManiaInterface_GetListMania$Results$Promise {
     const answer = this.client.call({
       method: ListManiaInterface$Client.methods[0],

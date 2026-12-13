@@ -3,7 +3,7 @@
 import net from "net";
 // eslint-disable-next-line unicorn/prefer-node-protocol
 import type { Duplex } from "stream";
-import { Message, getStreamFrame } from "../serialization/message";
+import { Message } from "../serialization/message";
 import type { Data } from "../serialization/pointers/data";
 import { Message as RPCMessage } from "../capnp/rpc";
 import { DeferredTransport } from "../rpc/transport/deferred-transport";
@@ -51,50 +51,109 @@ function abortError(reason?: unknown): Error {
 }
 
 class CapnpFrameDecoder {
-  private pending: Buffer = Buffer.alloc(0);
+  private chunks: Buffer[] = [];
+  private head = 0;
+  private offset = 0;
+  private available = 0;
+  private segmentCount = 0;
+  private frameBytes = 0;
 
   push(chunk: Buffer | Uint8Array): Buffer[] {
     const buf = Buffer.isBuffer(chunk)
       ? chunk
       : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-    this.pending =
-      this.pending.length === 0 ? buf : Buffer.concat([this.pending, buf]);
+    if (buf.length > 0) {
+      this.chunks.push(buf);
+      this.available += buf.length;
+    }
 
     const frames: Buffer[] = [];
 
     while (true) {
-      if (this.pending.length < 8) {
+      if (this.available < 8) {
         break;
       }
 
-      const segmentCount = this.pending.readUInt32LE(0) + 1;
-      if (segmentCount <= 0 || segmentCount > MAX_SEGMENT_COUNT) {
-        throw disconnected(`invalid segment count: ${segmentCount}`);
+      if (this.segmentCount === 0) {
+        const first = this.chunks[this.head];
+        this.segmentCount =
+          (this.offset + 4 <= first.length
+            ? first.readUInt32LE(this.offset)
+            : this.peek(8).readUInt32LE(0)) + 1;
+        if (this.segmentCount > MAX_SEGMENT_COUNT) {
+          throw disconnected(`invalid segment count: ${this.segmentCount}`);
+        }
       }
 
-      const tableInts = 1 + segmentCount;
-      const headerWords = Math.ceil(tableInts / 2);
-      const headerBytes = headerWords * 8;
-      if (this.pending.length < headerBytes) {
+      if (this.frameBytes === 0) {
+        const headerBytes = Math.ceil((1 + this.segmentCount) / 2) * 8;
+        if (this.available < headerBytes) break;
+        // Most headers are already contiguous. Read them in place instead of
+        // allocating subarray views for the count and segment-size table.
+        const first = this.chunks[this.head];
+        const contiguous = this.offset + headerBytes <= first.length;
+        const header = contiguous ? first : this.peek(headerBytes);
+        const headerOffset = contiguous ? this.offset : 0;
+        let payloadWords = 0;
+        for (let i = 0; i < this.segmentCount; i++) {
+          payloadWords += header.readUInt32LE(headerOffset + 4 + i * 4);
+        }
+        this.frameBytes = headerBytes + payloadWords * 8;
+      }
+
+      if (this.available < this.frameBytes) {
         break;
       }
 
-      let payloadWords = 0;
-      for (let i = 0; i < segmentCount; i++) {
-        payloadWords += this.pending.readUInt32LE(4 + i * 4);
-      }
-
-      const frameBytes = headerBytes + payloadWords * 8;
-      if (this.pending.length < frameBytes) {
-        break;
-      }
-
-      const frame = this.pending.subarray(0, frameBytes);
-      frames.push(frame);
-      this.pending = this.pending.subarray(frameBytes);
+      frames.push(this.peek(this.frameBytes));
+      this.consume(this.frameBytes);
+      this.segmentCount = 0;
+      this.frameBytes = 0;
     }
 
     return frames;
+  }
+
+  // Keep incoming chunks until a complete frame arrives. A fragmented frame
+  // is copied once; contiguous frames can still be returned as views. Do not
+  // allocate based on an advertised payload length before receiving it.
+  private peek(size: number): Buffer {
+    const first = this.chunks[this.head];
+    if (size <= first.length - this.offset) {
+      if (this.offset === 0 && size === first.length) return first;
+      return first.subarray(this.offset, this.offset + size);
+    }
+    const result = Buffer.allocUnsafe(size);
+    let written = 0;
+    for (let i = this.head; written < size; i++) {
+      const chunk = this.chunks[i];
+      const start = i === this.head ? this.offset : 0;
+      const length = Math.min(size - written, chunk.length - start);
+      chunk.copy(result, written, start, start + length);
+      written += length;
+    }
+    return result;
+  }
+
+  private consume(size: number): void {
+    this.available -= size;
+    while (size > 0) {
+      const remaining = this.chunks[this.head].length - this.offset;
+      if (size < remaining) {
+        this.offset += size;
+        break;
+      }
+      size -= remaining;
+      this.head++;
+      this.offset = 0;
+    }
+    if (this.available === 0) {
+      this.chunks = [];
+      this.head = 0;
+    } else if (this.head >= 32) {
+      this.chunks = this.chunks.slice(this.head);
+      this.head = 0;
+    }
   }
 }
 
@@ -103,18 +162,32 @@ function messageToBufferChunks(message: Message): Buffer[] {
     message.getSegment(0);
   }
 
-  const chunks = [Buffer.from(getStreamFrame(message))];
-  let byteLength = chunks[0].byteLength;
+  const segments = message._capnp.segments;
+  const headerBytes = Math.ceil((1 + segments.length) / 2) * 8;
+  let byteLength = headerBytes;
+  for (const segment of segments) byteLength += padToWord(segment.byteLength);
 
-  for (const segment of message._capnp.segments) {
-    const chunk = Buffer.from(segment.buffer, 0, padToWord(segment.byteLength));
-    chunks.push(chunk);
-    byteLength += chunk.byteLength;
+  // Write small frames directly into the final pooled Buffer. Large frames
+  // copy each segment so queued writes cannot observe later message mutations.
+  const coalesce = byteLength <= CONCAT_SMALL_FRAME_BYTES;
+  const header = Buffer.allocUnsafe(coalesce ? byteLength : headerBytes);
+  header.writeUInt32LE(segments.length - 1, 0);
+  if (segments.length % 2 === 0) header.writeUInt32LE(0, headerBytes - 4);
+  const chunks = [header];
+  let offset = headerBytes;
+  let headerOffset = 4;
+  for (const segment of segments) {
+    header.writeUInt32LE(segment.byteLength / 8, headerOffset);
+    headerOffset += 4;
+    const length = padToWord(segment.byteLength);
+    if (coalesce) {
+      header.set(new Uint8Array(segment.buffer, 0, length), offset);
+      offset += length;
+    } else {
+      chunks.push(Buffer.from(new Uint8Array(segment.buffer, 0, length)));
+    }
   }
-
-  return byteLength <= CONCAT_SMALL_FRAME_BYTES
-    ? [Buffer.concat(chunks, byteLength)]
-    : chunks;
+  return chunks;
 }
 
 export class NodeRpcTransport extends DeferredTransport {
@@ -194,21 +267,35 @@ export class NodeRpcTransport extends DeferredTransport {
       return;
     }
 
-    while (this.writeQueue.length > 0) {
-      const frame = this.writeQueue.shift()!;
-      this.queuedBytes -= frame.byteLength;
-      let canContinue: boolean;
-      try {
-        canContinue = this.stream.write(frame);
-      } catch (error_) {
-        this.fail(disconnected("transport write failed", error_));
-        return;
-      }
+    const batch = this.writeQueue.length > 1;
+    if (batch) this.stream.cork();
+    try {
+      while (this.writeQueue.length > 0) {
+        const frame = this.writeQueue.shift()!;
+        this.queuedBytes -= frame.byteLength;
+        let canContinue: boolean;
+        try {
+          canContinue = this.stream.write(frame);
+        } catch (error_) {
+          this.fail(disconnected("transport write failed", error_));
+          return;
+        }
 
-      if (!canContinue) {
-        this.waitingForDrain = true;
-        this.stream.once("drain", this.onDrain);
-        return;
+        if (!canContinue) {
+          this.waitingForDrain = true;
+          this.stream.once("drain", this.onDrain);
+          return;
+        }
+      }
+    } finally {
+      // Flush even when a corked write reports backpressure: waiting for drain
+      // before uncorking would leave the buffered chunks unable to drain.
+      if (batch) {
+        try {
+          this.stream.uncork();
+        } catch (error_) {
+          this.fail(disconnected("transport write failed", error_));
+        }
       }
     }
   }

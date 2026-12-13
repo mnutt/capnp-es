@@ -15,6 +15,8 @@ const packageJson = JSON.parse(
   await readFile(path.join(rootDir, "package.json"), "utf8"),
 );
 const packageName = packageJson.name;
+// Generated imports use the runtime alias even when the npm package is scoped.
+const runtimeName = "capnp-es";
 const packageVersion = packageJson.version;
 const binName =
   typeof packageJson.bin === "string"
@@ -96,7 +98,7 @@ struct Person {
   await writeFile(
     path.join(projectDir, "roundtrip.mjs"),
     `import assert from "node:assert/strict";
-import { Message } from "${packageName}";
+import { Message } from "${runtimeName}";
 import { Person } from "./generated/schemas/person.js";
 
 const message = new Message();
@@ -115,14 +117,18 @@ console.log(\`roundtrip ok: \${bytes.byteLength} bytes\`);
 
   run(
     PNPM_BIN,
-    ["add", tarballPath, `typescript@${typescriptVersion}`],
+    [
+      "add",
+      `${runtimeName}@file:${tarballPath}`,
+      `typescript@${typescriptVersion}`,
+    ],
     projectDir,
   );
 
   const importChecks = [
-    `import * as pkg from "${packageName}"; console.log(typeof pkg.Message)`,
-    `import * as node from "${packageName}/node"; console.log(typeof node.connectNodeRpc)`,
-    `import * as compiler from "${packageName}/compiler"; console.log(typeof compiler.compileAll)`,
+    `import * as pkg from "${runtimeName}"; console.log(typeof pkg.Message)`,
+    `import * as node from "${runtimeName}/node"; console.log(typeof node.connectNodeRpc)`,
+    `import * as compiler from "${runtimeName}/compiler"; console.log(typeof compiler.compileAll)`,
   ];
   for (const source of importChecks) {
     const output = runOutput(
@@ -150,8 +156,8 @@ console.log(\`roundtrip ok: \${bytes.byteLength} bytes\`);
     path.join(projectDir, "generated", "schemas", "person.js"),
     "utf8",
   );
-  if (!generatedJs.includes(`import * as $ from "${packageName}"`)) {
-    throw new Error(`Generated JS does not import ${packageName}`);
+  if (!generatedJs.includes(`import * as $ from "${runtimeName}"`)) {
+    throw new Error(`Generated JS does not import ${runtimeName}`);
   }
 
   run("node", ["roundtrip.mjs"], projectDir);

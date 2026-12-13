@@ -1,6 +1,8 @@
 // Based on https://github.com/jdiaz5513/capnp-ts (MIT - Julián Díaz)
 
 import ts from "typescript";
+import { selectRoots } from "./select-roots";
+import { discoverSpecializations, generateSpecializations } from "./generics";
 import { dirname, join, normalize, relative } from "node:path/posix";
 import * as s from "../capnp/schema.ts";
 import { Message } from "../serialization/message.ts";
@@ -18,6 +20,7 @@ import { generateConcreteListInitializer } from "./generators/list.ts";
 import { generateNode } from "./generators/index.ts";
 import {
   generateNestedImports,
+  generateSpecializationImports,
   generateCapnpImport,
 } from "./generators/imports.ts";
 import type { CompileAllOptions } from "./options";
@@ -42,6 +45,7 @@ export type {
  * @param opts.dts - Whether to generate TypeScript declaration (.d.ts) files
  * @param opts.tsconfig - Custom TypeScript compiler options
  * @param opts.moduleSpecifier - Customizes generated runtime and schema import specifiers
+ * @param opts.traversalLimit - Compiler traversal budget in bytes (default 1 GiB)
  * @returns Object containing the compilation context and generated files
  * @returns.ctx - The CodeGeneratorContext used during compilation
  * @returns.files - Map of file paths to their generated content
@@ -51,9 +55,15 @@ export async function compileAll(
   opts?: CompileAllOptions,
 ): Promise<{ ctx: CodeGeneratorContext; files: Map<string, string> }> {
   // Load requested files into context
-  const req = new Message(codeGenRequest, false).getRoot(
-    s.CodeGeneratorRequest,
-  );
+  // Compilation repeatedly visits the same schema graph. Its budget is separate
+  // from the smaller default used when decoding runtime RPC messages.
+  const traversalLimit = opts?.traversalLimit ?? 1024 * 1024 * 1024;
+  if (!Number.isSafeInteger(traversalLimit) || traversalLimit < 1) {
+    throw new RangeError("traversalLimit must be a positive safe integer");
+  }
+  const message = new Message(codeGenRequest, false);
+  message._capnp.traversalLimit = traversalLimit;
+  const req = message.getRoot(s.CodeGeneratorRequest);
   const ctx = new CodeGeneratorContext(req, opts);
   ctx.files = req.requestedFiles.map((file) => loadRequestedFile(ctx, file));
 
@@ -61,6 +71,9 @@ export async function compileAll(
   const files = new Map<string, string>(
     ctx.files.map((file) => [file.tsPath, compileFile(file)]),
   );
+
+  if (opts?.roots)
+    selectRoots(files, opts.roots, ctx.moduleSpecifierResolutions);
 
   // Transpile .d.ts and .js files
   tsCompile(
@@ -99,9 +112,11 @@ export async function compileAll(
  * @returns Generated TypeScript source code as a string, including source header comment
  */
 export function compileFile(ctx: CodeGeneratorFileContext) {
+  discoverSpecializations(ctx);
   generateCapnpImport(ctx);
   generateNestedImports(ctx);
   generateFileId(ctx);
+  generateSpecializations(ctx);
 
   const nestedNodes = lookupNode(ctx, ctx.file).nestedNodes.map((n) =>
     lookupNode(ctx, n),
@@ -114,6 +129,8 @@ export function compileFile(ctx: CodeGeneratorFileContext) {
   for (const [fullClassName, field] of ctx.concreteLists) {
     generateConcreteListInitializer(ctx, fullClassName, field);
   }
+
+  generateSpecializationImports(ctx);
 
   const sourceFile = ts.createSourceFile(
     ctx.tsPath,
@@ -285,11 +302,6 @@ function tsCompile(
         }
       }
 
-      const runtimeModule = resolveRuntimeModule(moduleName, containingFile);
-      if (runtimeModule) {
-        return runtimeModule;
-      }
-
       if (moduleName.startsWith(".") && moduleName.endsWith(".js")) {
         const resolvedModule = normalize(
           join(dirname(containingFile), moduleName),
@@ -303,12 +315,7 @@ function tsCompile(
         }
       }
 
-      return ts.resolveModuleName(
-        moduleName,
-        containingFile,
-        compileOptions,
-        compilerHost,
-      ).resolvedModule;
+      return resolveRuntimeModule(moduleName, containingFile);
     });
 
   const program = ts.createProgram(
@@ -317,12 +324,13 @@ function tsCompile(
     compilerHost,
   );
 
-  const emitResult = program.emit();
+  // Imported runtime sources participate in type checking only.
+  const emitResult = [...files.keys()].flatMap((path) => {
+    const file = program.getSourceFile(path);
+    return file ? program.emit(file).diagnostics : [];
+  });
 
-  const allDiagnostics = [
-    ...ts.getPreEmitDiagnostics(program),
-    ...emitResult.diagnostics,
-  ];
+  const allDiagnostics = [...ts.getPreEmitDiagnostics(program), ...emitResult];
   if (allDiagnostics.length > 0) {
     for (const diagnostic of allDiagnostics) {
       const message = ts.flattenDiagnosticMessageText(

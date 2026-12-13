@@ -1,6 +1,6 @@
 {
-  "name": "capnp-es",
-  "version": "0.0.14",
+  "name": "@mnutt/capnp-es",
+  "version": "0.6.0",
   "description": "TypeScript implementation of the Cap'n Proto serialization.",
   "repository": "unjs/capnp-es",
   "license": "MIT",
@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.mts",
       "default": "./dist/index.mjs"
+    },
+    "./utils": {
+      "types": "./dist/utils.d.mts",
+      "default": "./dist/utils.mjs"
     },
     "./compiler": {
       "types": "./dist/compiler/index.d.mts",
@@ -42,10 +46,18 @@
   ],
   "scripts": {
     "bench:bun": "bun run ./test/bench/bench.ts",
-    "bench:node": "node --import jiti/register ./test/bench/bench.ts",
+    "bench:compile": "node test/bench/compile.mjs",
+    "bench:node": "pnpm bench:compile && node test/bench/bench.bench.mjs",
+    "bench:node-capnp": "pnpm bench:compile && node test/bench/bench.bench.mjs --node-capnp",
+    "bench:setup": "node test/bench/setup.mjs",
+    "bench:rpc:build": "cmake -S test/bench/cpp -B test/bench/cpp/build -DCMAKE_BUILD_TYPE=Release && cmake --build test/bench/cpp/build --config Release",
+    "bench:rpc": "pnpm bench:rpc:build && pnpm bench:compile && node test/bench/rpc.bench.mjs",
+    "bench:sandstorm": "pnpm bench:compile && node test/bench/sandstorm.bench.mjs",
+    "bench:scaling": "pnpm bench:compile && node test/bench/scaling.bench.mjs",
+    "bench:measure": "node test/bench/run-measure.mjs",
     "build": "pnpm build:std && unbuild",
     "build:std": "node ./scripts/build-std.mjs",
-    "capnp-es": "jiti ./src/compiler/capnpc-js.ts",
+    "capnp-es": "node ./scripts/compiler.mjs",
     "dev": "vitest dev",
     "lint": "eslint . && prettier -c .",
     "lint:fix": "automd && eslint . --fix && prettier -w .",
@@ -53,6 +65,9 @@
     "play": "pnpm capnp-es -ots,js,dts playground/*.capnp",
     "profile:bun": "bun run ./test/bench/profile.ts",
     "profile:node": "node --cpu-prof --import jiti/register ./test/bench/profile.ts",
+    "profile:addressbook": "pnpm bench:compile && node test/bench/bench.bench.mjs --profile",
+    "profile:allocations": "node --expose-gc test/bench/allocations.mjs",
+    "profile:rpc": "pnpm bench:rpc:build && pnpm bench:compile && node test/bench/rpc.bench.mjs --profile",
     "release": "pnpm test && changelogen --release && npm publish && git push --follow-tags",
     "test": "pnpm lint && vitest run --coverage && pnpm test:types",
     "test:generated": "pnpm build:std && git diff --exit-code src/capnp/",
@@ -80,6 +95,7 @@
     "prettier": "^3.8.1",
     "protobufjs": "^8.0.0",
     "publint": "0.3.21",
+    "rollup": "^4.55.1",
     "typescript": "^5.9.3",
     "unbuild": "^3.6.1",
     "vite-tsconfig-paths": "^6.1.0",
@@ -93,5 +109,8 @@
       "optional": true
     }
   },
-  "packageManager": "pnpm@10.29.2"
+  "packageManager": "pnpm@10.29.2",
+  "volta": {
+    "node": "24.22.2"
+  }
 }

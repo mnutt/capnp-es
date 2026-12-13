@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.6.0
+
+### Browser generation
+
+- Added `--browser` and the `compileAll` option `browser: true`. Bundlers can now remove unused schema declarations and serialization helpers while retaining reflection metadata, ownership operations, and RPC support for the types in use.
+- Added repeatable `--root=generated.ts#Export` flags and the `roots` compiler option to emit selected exports and their dependencies across requested schemas.
+- **RPC registration change** — With the standard runtime, `--browser` without explicit roots registers interfaces and their parents when a client or server is constructed. For dispatch by ID before construction, call `Registry.ensureRegistered(MyInterface.Client)` at startup. Default generation, explicit roots, and custom runtime imports retain import-time registration.
+
+See the [browser generation guide](docs/browser-generation.md) for examples and bundle measurements.
+
+### Compiler fixes
+
+- Resolve installed runtime packages when generating JavaScript and declarations. Emit only requested schema outputs so imported runtime sources stay out of the output directory.
+- Honor the default output format of `capnpc-ts` and `capnpc-dts` when invoked directly.
+
+## v0.5.0
+
+### Scoped package and compiler
+
+- Changed the npm package name to `@mnutt/capnp-es`. Generated code still imports `capnp-es`. Install the scoped package under that name with `npm install capnp-es@npm:@mnutt/capnp-es@0.5.0`.
+- Added concrete TypeScript types for bound generic structs, including fields, initializers, and RPC parameters and results.
+- Exposed schema and method metadata on generated classes and added a separate compiler traversal budget for large schema graphs.
+
+### Runtime and RPC
+
+- Expanded two-party RPC support for promise pipelining, capability release, cancellation, and shutdown. Added interoperability tests against C++ peers.
+- Added Node.js RPC transports through `capnp-es/node` and typed errors through `CapnpRpcError`.
+- Reduced allocation and copying in serialization, packing, and RPC. See the [optimization catalogue](docs/optimizations.md) for benchmark results.
+
 ## v0.0.14
 
 [compare changes](https://github.com/unjs/capnp-es/compare/v0.0.13...v0.0.14)
