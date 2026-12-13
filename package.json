@@ -1,6 +1,6 @@
 {
   "name": "@mnutt/capnp-es",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "TypeScript implementation of the Cap'n Proto serialization.",
   "repository": "unjs/capnp-es",
   "license": "MIT",

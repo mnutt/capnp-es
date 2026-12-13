@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.8.0
+
+### Lazy interface references
+
+- Added repeatable `--lazy-interface=generated.ts#Interface` flags for `--browser` and the equivalent `compileAll` option `lazyInterfaces`. Bundlers can now load selected interfaces with the routes that use them, even when they share a schema with the main entry.
+- Pass the selected interface class to both pipelined and resolved getters, as in `getService(AdminConfiguration)`. Both forms check the interface ID and register the client automatically. Unselected interfaces keep their existing getter signatures.
+- Keep the generated `__capnp_lazy__` directory alongside the public module. Existing import paths still work, and the `moduleSpecifier` hook applies to generated fragments.
+
+See the [browser generation guide](docs/browser-generation.md#lazy-interface-references) for examples and direct property access.
+
+### Compiler and RPC fixes
+
+- Preserved method table purity annotations in browser JavaScript so Rollup can remove unused interfaces.
+- Emit local parent interfaces before derived clients that read their method tables.
+- Track client constructors separately from dispatch metadata so registering a client preserves existing RPC handlers.
+
 ## v0.7.0
 
 ### Decoding changes
