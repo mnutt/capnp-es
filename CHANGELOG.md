@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.7.0
+
+### Decoding changes
+
+- **Breaking change** — Messages decoded from an `ArrayBuffer` or a typed array are now read-only by default. To edit a decoded message, use `new Message(bytes, { readonly: false })` for packed input or `new Message(bytes, { packed: false, readonly: false })` for unpacked input. New messages created with `new Message()` remain writable.
+- Restored pointer depth limits and added checks for excessive segment counts and truncated frame headers.
+
+### Generated bindings and compiler
+
+- Regenerate bindings to use typed object initializers for structs, RPC arguments, and server results. Existing callback-based RPC calls remain supported.
+- Added `_match` for handling union variants and nullable `OrNull` accessors for interface fields.
+- Added the `moduleSpecifier` option to `compileAll` to customize runtime and schema imports, including when selecting roots.
+- Added `capnpc-ts --generate-id` (`-i`) to generate a 64-bit schema ID.
+
+### RPC
+
+- Fixed capability identity checks and queued call handling during promise resolution, release, and connection shutdown.
+- Connections now abort on RPC protocol errors.
+- Deferred allocating an imported capability's call queue until a call needs to wait. Closing an import with no queued calls also skips creating a rejection error.
+
 ## v0.6.0
 
 ### Browser generation
